@@ -1,0 +1,362 @@
+[
+  {
+    "text": "I need financial support for my higher studies, please apply for scholarship.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Register for post-matric Karnataka SSP scholarship scheme.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": "ssp"
+  },
+  {
+    "text": "छात्रवृत्ति का ऑनलाइन फॉर्म कैसे भरूं?",
+    "intent": "scholarship_application",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "College fees ke liye sarkari scholarship apply karni hai.",
+    "intent": "scholarship_application",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ವಿದ್ಯಾರ್ಥಿಗಳಿಗೆ ನೀಡುವ ವಿದ್ಯಾರ್ಥಿವೇತನಕ್ಕೆ ಅರ್ಜಿ ಹಾಕಿ.",
+    "intent": "scholarship_application",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "SSP portal nalli vidyarthi vetana apply madok help madi.",
+    "intent": "scholarship_application",
+    "language": "kn_roman",
+    "target_scheme": "ssp"
+  },
+  {
+    "text": "मुजे सरकारी चात्र विट्ति के लिए आवेदन करना है क्रिप्या आवेदन बहरने में मेरी मडद की जे",
+    "intent": "scholarship_application",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "ನಾನು ಸರ್ಕಾರಿ ವಿದ್ಯಾರ್ಥಿ ವೇತನಕ್ಕೆ ಅರ್ಜಿ ಸಲ್ಲಿಸಬೇಕು ದಯವಿಟ್ಟು ಅರ್ಜಿ ತುಂಬಲು ಸಹಾಯ ಮಾಡಿ",
+    "intent": "scholarship_application",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "National scholarship portal registration guidelines for freshers.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": "nsp"
+  },
+  {
+    "text": "Apply for minority student welfare scholarship award.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Could you tell me if my pending application has been approved?",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Track my application progress online.",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "आवेदन पत्र की स्थिति क्या है, क्या कोई आपत्ति लगी है?",
+    "intent": "application_status",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Mera status track karke batao application number se.",
+    "intent": "application_status",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ನನ್ನ ಅರ್ಜಿಯ ಸ್ಥಿತಿ ಎಲ್ಲಿದೆ ಎಂದು ಪರಿಶೀಲಿಸಿ.",
+    "intent": "application_status",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "SSP nalli application approve aagidya nodi status.",
+    "intent": "application_status",
+    "language": "kn_roman",
+    "target_scheme": "ssp"
+  },
+  {
+    "text": "check tracking status pending with department verification",
+    "intent": "application_status",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "application status portal lookup check",
+    "intent": "application_status",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Is my government application sanctioned yet?",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "When will the verification of my application finish?",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Please provide a checklist of certificates required to upload.",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Help me scan and upload my caste and income proof.",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "प्रमाणपत्र अपलोड करने में समस्या आ रही है, मदद करें।",
+    "intent": "document_assistance",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Kaunse certificates attach karne hai aavedan ke sath?",
+    "intent": "document_assistance",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಯಾವ ದಾಖಲೆಗಳನ್ನು ನೀಡಬೇಕು ಎಂದು ಹೇಳಿ.",
+    "intent": "document_assistance",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Income cert matthe caste proof upload mado vidhana.",
+    "intent": "document_assistance",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "dastaavez scan upload certificate proof",
+    "intent": "document_assistance",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "dakhaale upload madalu aaguthilla error",
+    "intent": "document_assistance",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "File size limit for uploading income certificate PDF.",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Do I need gazetted officer attestation on uploaded documents?",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Enroll me in the national e-shram registry for unorganized workers.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "I want to apply for eShram labour card benefits.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "मजदूरों के लिए ई-श्रम कार्ड का पंजीकरण कराएं।",
+    "intent": "eshram_registration",
+    "language": "hi",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "E-shram card ka application form open karo.",
+    "intent": "eshram_registration",
+    "language": "hi_roman",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "ಕಾರ್ಮಿಕರಿಗಾಗಿ ಇ-ಶ್ರಮ್ ನೋಂದಣಿ ಮಾಡಿಸಿ.",
+    "intent": "eshram_registration",
+    "language": "kn",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Shramik e-shram portal nalli apply madodu hege?",
+    "intent": "eshram_registration",
+    "language": "kn_roman",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "eshram labour card apply register asangathit",
+    "intent": "eshram_registration",
+    "language": "noisy_asr",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "i shram card online form kaarmika",
+    "intent": "eshram_registration",
+    "language": "noisy_asr",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Registration assistance for unorganized labour e-shram portal.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Create my new e-Shram worker account.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "I need assistance accessing public administration services online.",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "How do I navigate government department portals for public benefits?",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "सरकारी सेवा केंद्र से जुड़ी योजनाओं में सहायता करें।",
+    "intent": "general_government_service",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Government ki public welfare yojana me aavedan karna hai.",
+    "intent": "general_government_service",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಸರ್ಕಾರದ ಸಾರ್ವಜನಿಕ ಸೇವೆಗಳನ್ನು ಆನ್‌ಲೈನ್‌ ಮೂಲಕ ಪಡೆಯುವುದು ಹೇಗೆ?",
+    "intent": "general_government_service",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Citizen portal seva information bekithu.",
+    "intent": "general_government_service",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "sarkari seve online registration portal",
+    "intent": "general_government_service",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "public citizen welfare scheme apply portal",
+    "intent": "general_government_service",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Guide me through state citizen assistance portal services.",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Where can I apply for general government welfare programs?",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Can you recommend a recipe for making chicken biryani?",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "What time does the supermarket close tonight?",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "आज सोने का क्या भाव चल रहा है बाजार में?",
+    "intent": "unknown",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Bhai ek mast gaana sunao na koi.",
+    "intent": "unknown",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಈ ವಾರಾಂತ್ಯದಲ್ಲಿ ನೋಡಲು ಒಳ್ಳೆಯ ಚಲನಚಿತ್ರ ಯಾವುದು?",
+    "intent": "unknown",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Train ticket book madoke IRCTC login aagthilla.",
+    "intent": "unknown",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "weather today cricket score check news",
+    "intent": "unknown",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "What is the speed of light in vacuum?",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Give me some money right now please urgent",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Ok thanks see you later bye",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  }
+]

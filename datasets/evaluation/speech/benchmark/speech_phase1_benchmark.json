@@ -1,0 +1,74 @@
+{
+  "results": [
+    {
+      "language": "en",
+      "file": "eng_audio.mp4",
+      "detected_language": "en",
+      "duration_seconds": 7.317,
+      "processing_time_seconds": 0.85,
+      "total_elapsed_seconds": 6.31,
+      "hypothesis_raw": "I want to apply for a government scholarship. Please help me complete the application.",
+      "reference": "I want to apply for a government scholarship. Please help me complete the application.",
+      "raw_metrics": {
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "unicode_nfc_metrics": {
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "punct_normalized_metrics": {
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "status": "success"
+    },
+    {
+      "language": "hi",
+      "file": "hindi_test.wav",
+      "detected_language": "hi",
+      "duration_seconds": 8.747,
+      "processing_time_seconds": 2.92,
+      "total_elapsed_seconds": 2.99,
+      "hypothesis_raw": "मुजे सरकारी चात्र विट्ति के लिए आवेदन करना है क्रिप्या आवेदन बहरने में मेरी मडद की जे",
+      "reference": "मुझे सरकारी छात्रवृत्ति के लिए आवेदन करना है कृपया आवेदन भरने में मेरी मदद कीजिए",
+      "raw_metrics": {
+        "wer": 0.5333,
+        "cer": 0.197
+      },
+      "unicode_nfc_metrics": {
+        "wer": 0.5333,
+        "cer": 0.197
+      },
+      "punct_normalized_metrics": {
+        "wer": 0.5333,
+        "cer": 0.197
+      },
+      "status": "success"
+    },
+    {
+      "language": "kn",
+      "file": "kan_audio.mp4",
+      "detected_language": "kn",
+      "duration_seconds": 7.765,
+      "processing_time_seconds": 9.13,
+      "total_elapsed_seconds": 14.91,
+      "hypothesis_raw": "ನಾನು ಸರ್ಕಾರಿ ವಿದ್ಯಾರ್ಥಿ ವೇತನಕ್ಕೆ ಅರ್ಜಿ ಸಲ್ಲಿಸಬೇಕು. ದಯವಿಟ್ಟು ಅರ್ಜಿ ತುಂಬಲು ಸಹಾಯ ಮಾಡಿ.",
+      "reference": "ನಾನು ಸರ್ಕಾರಿ ವಿದ್ಯಾರ್ಥಿ ವೇತನಕ್ಕೆ ಅರ್ಜಿ ಸಲ್ಲಿಸಬೇಕು ದಯವಿಟ್ಟು ಅರ್ಜಿ ತುಂಬಲು ಸಹಾಯ ಮಾಡಿ",
+      "raw_metrics": {
+        "wer": 0.1818,
+        "cer": 0.0282
+      },
+      "unicode_nfc_metrics": {
+        "wer": 0.1818,
+        "cer": 0.0282
+      },
+      "punct_normalized_metrics": {
+        "wer": 0.0,
+        "cer": 0.0
+      },
+      "status": "success"
+    }
+  ],
+  "peak_gpu_vram_gb": 1.94
+}

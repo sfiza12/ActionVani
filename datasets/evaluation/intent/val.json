@@ -1,0 +1,290 @@
+[
+  {
+    "text": "I am seeking financial aid for university education through scholarships.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Apply for NSP national merit scholarship scheme.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": "nsp"
+  },
+  {
+    "text": "छात्रवृत्ति के लिए नया आवेदन पत्र कैसे भरना है?",
+    "intent": "scholarship_application",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Mera beta college me hai, scholarship form bharna hai.",
+    "intent": "scholarship_application",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ನನ್ನ ಮಗನಿಗೆ ಕಾಲೇಜು ಸ್ಕಾಲರ್‌ಶಿಪ್‌ಗೆ ಅರ್ಜಿ ಹಾಕಬೇಕು.",
+    "intent": "scholarship_application",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "SSP portal scholarship open aagidya nodi.",
+    "intent": "scholarship_application",
+    "language": "kn_roman",
+    "target_scheme": "ssp"
+  },
+  {
+    "text": "chaatra vritti aavedan college scholarship form",
+    "intent": "scholarship_application",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Need guidance to register for merit cum means scholarship.",
+    "intent": "scholarship_application",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Check if my application has reached the district officer.",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Track status of my scholarship file.",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "मेरे सबमिट किए गए फॉर्म की वर्तमान स्थिति जांचें।",
+    "intent": "application_status",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Pichle mahine form bhara tha, abhi kya status hai?",
+    "intent": "application_status",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಸಲ್ಲಿಸಿದ ಅರ್ಜಿಯ ಸ್ಥಿತಿಯನ್ನು ಪರಿಶೀಲಿಸಿ ತಿಳಿಸಿ.",
+    "intent": "application_status",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Arji submit aagi 15 dina aaythu status heli.",
+    "intent": "application_status",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "application status check track reference code",
+    "intent": "application_status",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Has my verification process been completed online?",
+    "intent": "application_status",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "What certificates must I submit with my submission?",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "How can I attach my caste verification certificate?",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "दस्तावेज़ अपलोड करने के नियम क्या हैं?",
+    "intent": "document_assistance",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Marksheet aur domicile certificate upload kaise kare?",
+    "intent": "document_assistance",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಯಾವ ದಾಖಲೆ ಪತ್ರಗಳನ್ನು ಲಗತ್ತಿಸಬೇಕು ತಿಳಿಸಿ.",
+    "intent": "document_assistance",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Aadhaar link madoke yav certificate beku?",
+    "intent": "document_assistance",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "upload documents pdf scan error help",
+    "intent": "document_assistance",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Can I upload a photo of my ration card instead of scan?",
+    "intent": "document_assistance",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "I am a daily wage labourer, how do I apply for eShram card?",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "E-shram registration website assistance required.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "ई-श्रम योजना में असंगठित कामगार कैसे जुड़ सकते हैं?",
+    "intent": "eshram_registration",
+    "language": "hi",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Dihadi majdoor ke liye e-shram card banwana hai.",
+    "intent": "eshram_registration",
+    "language": "hi_roman",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "ದಿನಗೂಲಿ ನೌಕರರಿಗೆ ಇ-ಶ್ರಮ ಕಾರ್ಡ್ ನೋಂದಣಿ ಹೇಗೆ?",
+    "intent": "eshram_registration",
+    "language": "kn",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Coolie kelsa madovru e shram card madisbahuda?",
+    "intent": "eshram_registration",
+    "language": "kn_roman",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "e-shramik yojana card application labour",
+    "intent": "eshram_registration",
+    "language": "noisy_asr",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Register me for national e-shram unorganized labour benefits.",
+    "intent": "eshram_registration",
+    "language": "en",
+    "target_scheme": "eshram"
+  },
+  {
+    "text": "Where can I view public portals for government services?",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Help me submit a request on the government department portal.",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "सरकारी सेवा और योजनाओं की सूची कहां मिलेगी?",
+    "intent": "general_government_service",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "State government ki schemes ki jaankari chahiye.",
+    "intent": "general_government_service",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಸರ್ಕಾರದ ಯೋಜನೆಗಳ ಪೋರ್ಟಲ್ ಬಗ್ಗೆ ತಿಳಿಸಿ.",
+    "intent": "general_government_service",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Citizen portal services online access madoke hege?",
+    "intent": "general_government_service",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "sarkari kalyan yojana portal apply help",
+    "intent": "general_government_service",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Assist me with general public service registration online.",
+    "intent": "general_government_service",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "What is the best route from Bangalore to Mysore?",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "Recommend a good smartphone under 20000 rupees.",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  },
+  {
+    "text": "मुझे एक नई कार खरीदनी है, कौन सी अच्छी है?",
+    "intent": "unknown",
+    "language": "hi",
+    "target_scheme": null
+  },
+  {
+    "text": "Kal subah 7 baje ka alarm laga do.",
+    "intent": "unknown",
+    "language": "hi_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "ಇವತ್ತಿನ ಸುದ್ದಿ ಮುಖ್ಯಾಂಶಗಳು ಏನು?",
+    "intent": "unknown",
+    "language": "kn",
+    "target_scheme": null
+  },
+  {
+    "text": "Online shopping nalli discount yavaga baruthe?",
+    "intent": "unknown",
+    "language": "kn_roman",
+    "target_scheme": null
+  },
+  {
+    "text": "what is this machine automated speech test",
+    "intent": "unknown",
+    "language": "noisy_asr",
+    "target_scheme": null
+  },
+  {
+    "text": "Thank you very much, goodbye.",
+    "intent": "unknown",
+    "language": "en",
+    "target_scheme": null
+  }
+]

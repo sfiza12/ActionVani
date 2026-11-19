@@ -43,7 +43,12 @@ model_cache/
 huggingface/
 .cache/
 checkpoints/
-weights/
+# weights/ — global ignore for large model weight directories
+# Exception: backend/ai/intent/weights/ is allowed (small trained head only)
+backend/ai/speech/weights/
+backend/ai/ocr/weights/
+backend/ai/reasoning/weights/
+/models/weights/
 
 # Model weight files
 *.safetensors

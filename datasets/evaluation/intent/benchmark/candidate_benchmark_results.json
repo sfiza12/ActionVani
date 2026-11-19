@@ -1,0 +1,107 @@
+[
+  {
+    "candidate": "MuRIL (google/muril-base-cased) [Mean Pooling]",
+    "model_id": "google/muril-base-cased",
+    "pooling_strategy": "mean",
+    "calibrated_params": {
+      "threshold_tau": 0.25,
+      "margin_delta": 0.05
+    },
+    "test_metrics": {
+      "overall_accuracy": 93.33,
+      "macro_f1": 93.62,
+      "weighted_f1": 93.62,
+      "per_intent_f1": {
+        "scholarship_application": 94.74,
+        "application_status": 94.74,
+        "document_assistance": 88.89,
+        "eshram_registration": 100.0,
+        "general_government_service": 100.0,
+        "unknown": 83.33
+      },
+      "per_language_accuracy": {
+        "en": 96.0,
+        "hi": 83.33,
+        "hi_roman": 100.0,
+        "kn": 83.33,
+        "kn_roman": 83.33,
+        "noisy_asr": 100.0
+      }
+    },
+    "hardware_metrics": {
+      "avg_latency_ms": 11.69,
+      "p95_latency_ms": 14.9,
+      "peak_vram_gb": 0.46
+    }
+  },
+  {
+    "candidate": "MuRIL (google/muril-base-cased) [[CLS] Token Baseline]",
+    "model_id": "google/muril-base-cased",
+    "pooling_strategy": "cls",
+    "calibrated_params": {
+      "threshold_tau": 0.25,
+      "margin_delta": 0.05
+    },
+    "test_metrics": {
+      "overall_accuracy": 30.0,
+      "macro_f1": 20.19,
+      "weighted_f1": 20.19,
+      "per_intent_f1": {
+        "scholarship_application": 0.0,
+        "application_status": 0.0,
+        "document_assistance": 0.0,
+        "eshram_registration": 88.89,
+        "general_government_service": 0.0,
+        "unknown": 32.26
+      },
+      "per_language_accuracy": {
+        "en": 32.0,
+        "hi": 33.33,
+        "hi_roman": 33.33,
+        "kn": 16.67,
+        "kn_roman": 33.33,
+        "noisy_asr": 27.27
+      }
+    },
+    "hardware_metrics": {
+      "avg_latency_ms": 10.53,
+      "p95_latency_ms": 13.44,
+      "peak_vram_gb": 0.46
+    }
+  },
+  {
+    "candidate": "Multilingual MiniLM (paraphrase-multilingual-MiniLM-L12-v2) [Mean Pooling]",
+    "model_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "pooling_strategy": "mean",
+    "calibrated_params": {
+      "threshold_tau": 0.25,
+      "margin_delta": 0.05
+    },
+    "test_metrics": {
+      "overall_accuracy": 93.33,
+      "macro_f1": 93.32,
+      "weighted_f1": 93.32,
+      "per_intent_f1": {
+        "scholarship_application": 94.74,
+        "application_status": 95.24,
+        "document_assistance": 94.74,
+        "eshram_registration": 95.24,
+        "general_government_service": 90.0,
+        "unknown": 90.0
+      },
+      "per_language_accuracy": {
+        "en": 100.0,
+        "hi": 100.0,
+        "hi_roman": 100.0,
+        "kn": 83.33,
+        "kn_roman": 66.67,
+        "noisy_asr": 90.91
+      }
+    },
+    "hardware_metrics": {
+      "avg_latency_ms": 9.92,
+      "p95_latency_ms": 10.42,
+      "peak_vram_gb": 0.23
+    }
+  }
+]
