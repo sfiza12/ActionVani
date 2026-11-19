@@ -151,6 +151,34 @@ class ReasoningConfig(BaseModel):
         gt=0.0,
         description="Maximum reasoning latency allowed before falling back or timing out.",
     )
+    ollama_base_url: str = Field(
+        default="http://localhost:11434",
+        description="Base URL of the local Ollama HTTP API server.",
+    )
+    ollama_model: str = Field(
+        default="llama3",
+        description="Ollama model identifier to use for Stage C LLM reasoning.",
+    )
+    stage_c_enabled: bool = Field(
+        default=True,
+        description="When True, Stage C LLM reasoning is attempted for unresolved fields.",
+    )
+    stage_c_confidence: float = Field(
+        default=0.60,
+        ge=0.0,
+        le=1.0,
+        description="Deterministic evidence score assigned to LLM-assisted mappings (documented convention, not calibrated probability).",
+    )
+    max_input_label_length: int = Field(
+        default=200,
+        gt=0,
+        description="Maximum character length for field labels or user_information keys sent to LLM.",
+    )
+    max_user_info_refs: int = Field(
+        default=30,
+        gt=0,
+        description="Maximum number of user_information entries exposed to the LLM as opaque references.",
+    )
 
     model_config = ConfigDict(frozen=False)
 
@@ -293,10 +321,16 @@ def load_ai_config() -> AIConfig:
             timeout_seconds=_get_env_float("ACTIONVANI_INTENT_TIMEOUT", 10.0),
         ),
         reasoning=ReasoningConfig(
-            model_id=_get_env_str("ACTIONVANI_REASONING_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct"),
-            temperature=_get_env_float("ACTIONVANI_REASONING_TEMP", 0.1),
+            model_id=_get_env_str("ACTIONVANI_REASONING_MODEL_ID", "llama3"),
+            temperature=_get_env_float("ACTIONVANI_REASONING_TEMP", 0.0),
             max_tokens=_get_env_int("ACTIONVANI_REASONING_MAX_TOKENS", 1024),
             timeout_seconds=_get_env_float("ACTIONVANI_REASONING_TIMEOUT", 30.0),
+            ollama_base_url=_get_env_str("ACTIONVANI_OLLAMA_BASE_URL", "http://localhost:11434"),
+            ollama_model=_get_env_str("ACTIONVANI_OLLAMA_MODEL", "llama3"),
+            stage_c_enabled=_get_env_bool("ACTIONVANI_STAGE_C_ENABLED", True),
+            stage_c_confidence=_get_env_float("ACTIONVANI_STAGE_C_CONFIDENCE", 0.60),
+            max_input_label_length=_get_env_int("ACTIONVANI_MAX_LABEL_LENGTH", 200),
+            max_user_info_refs=_get_env_int("ACTIONVANI_MAX_USER_INFO_REFS", 30),
         ),
         ocr=OCRConfig(
             engine=_get_env_str("ACTIONVANI_OCR_ENGINE", "easyocr"),

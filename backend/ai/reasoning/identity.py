@@ -89,11 +89,11 @@ DYNAMIC_ID_PATTERN = re.compile(
 # are ordered before generic roles (e.g. Applicant, Primary Mobile, Personal Income).
 IDENTITY_TOKEN_RULES: Dict[SemanticIdentity, re.Pattern] = {
     SemanticIdentity.FATHER_NAME: re.compile(
-        r"(father[\s_-]?name|father[\s_-]?full[\s_-]?name|father[\s_-]?guardian[\s_-]?name|ತಂದೆಯ[\s_-]?ಹೆಸರು|पिता[\s_-]?का[\s_-]?नाम)",
+        r"(father[\s_-]?name|father[\s_-]?full[\s_-]?name|father[\s_-]?guardian[\s_-]?name|ತಂದೆಯ[\s_-]?ಹೆಸರು|पिता[\s_-]?का[\s_-]?नाम|thande[\s_-]?hesaru|thandeya[\s_-]?hesaru)",
         re.IGNORECASE,
     ),
     SemanticIdentity.MOTHER_NAME: re.compile(
-        r"(mother[\s_-]?name|mother[\s_-]?full[\s_-]?name|ತಾಯಿಯ[\s_-]?ಹೆಸರು|माता[\s_-]?का[\s_-]?नाम)",
+        r"(mother[\s_-]?name|mother[\s_-]?full[\s_-]?name|ತಾಯಿಯ[\s_-]?ಹೆಸರು|माता[\s_-]?का[\s_-]?नाम|thayi[\s_-]?hesaru|thayiya[\s_-]?hesaru)",
         re.IGNORECASE,
     ),
     SemanticIdentity.GUARDIAN_NAME: re.compile(
@@ -101,11 +101,11 @@ IDENTITY_TOKEN_RULES: Dict[SemanticIdentity, re.Pattern] = {
         re.IGNORECASE,
     ),
     SemanticIdentity.APPLICANT_NAME: re.compile(
-        r"(applicant[\s_-]?name|candidate[\s_-]?name|student[\s_-]?name|full[\s_-]?name|citizen[\s_-]?name|your[\s_-]?name|ಅರ್ಜಿದಾರರ[\s_-]?ಹೆಸರು|(?<!ತಂದೆಯ\s)(?<!ತಾಯಿಯ\s)(?<!\S)ಹೆಸರು(?!\S))",
+        r"(applicant[\s_-]?name|candidate[\s_-]?name|student[\s_-]?name|full[\s_-]?name|citizen[\s_-]?name|your[\s_-]?name|ಅರ್ಜಿದಾರರ[\s_-]?ಹೆಸರು|nimma[\s_-]?hesaru|arjidarara[\s_-]?hesaru|(?<!ತಂದೆಯ\s)(?<!ತಾಯಿಯ\s)(?<!\S)ಹೆಸರು(?!\S)|(?<!thande[\s_-])(?<!thandeya[\s_-])(?<!thayi[\s_-])(?<!thayiya[\s_-])\bhesaru\b)",
         re.IGNORECASE,
     ),
     SemanticIdentity.PERMANENT_ADDRESS: re.compile(
-        r"(permanent[\s_-]?addr|perm[\s_-]?address|permanent[\s_-]?residence|ಖಾಯಂ[\s_-]?ವಿಳಾಸ|ಸ್ಥಿರ[\s_-]?ವಿಳಾಸ)",
+        r"(permanent[\s_-]?addr|perm[\s_-]?address|permanent[\s_-]?residence|ಖಾಯಂ[\s_-]?ವಿಳಾಸ|ಸ್ಥಿರ[\s_-]?ವಿಳಾಸ|khayam[\s_-]?vilasa|sthira[\s_-]?vilasa)",
         re.IGNORECASE,
     ),
     SemanticIdentity.CURRENT_ADDRESS: re.compile(
