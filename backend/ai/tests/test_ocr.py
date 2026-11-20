@@ -36,15 +36,17 @@ from backend.ai.common.schemas import (
     AIResponseStatus,
     DocumentExtractionResponse,
     DocumentType,
+    ExtractedField,
 )
 from backend.ai.ocr.document_extractor import (
     DocumentInformationExtractor,
+    ExtractionResult,
     normalize_date,
     normalize_id_number,
     normalize_income,
     normalize_name,
 )
-from backend.ai.ocr.engine import run_ocr
+from backend.ai.ocr.engine import OCREngineResult, run_ocr
 from backend.ai.ocr.image_preprocessing import (
     get_image_dimensions,
     load_and_preprocess_image,
@@ -498,3 +500,166 @@ class TestOCRServiceContract:
         validated = DocumentExtractionResponse.model_validate(result)
         assert validated.is_mock is False
         assert validated.processing_time_seconds is not None
+
+
+# ==============================================================================
+# 6. Service Manual-Review Safety Decision Logic Tests (Phase 1 Correction)
+# ==============================================================================
+
+class TestServiceReviewDecisionLogic:
+    """
+    Focused unit tests for service-level manual-review escalation decisions (Conditions A-F).
+    Guarantees that uncertainty, low confidence, and empty results are never reported as review-free success.
+    """
+
+    @pytest.fixture
+    def dummy_image_file(self, tmp_path):
+        """Creates a minimal valid image file on disk."""
+        path = str(tmp_path / "sample_doc.png")
+        img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+        img.save(path)
+        return path
+
+    def test_low_confidence_triggers_user_review(self, dummy_image_file, monkeypatch):
+        """Condition D: OCR confidence 0.30 (< 0.50) triggers requires_user_review=True and status=PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="Sample Text", text_blocks=[], average_confidence=0.3062)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Rohan Deshmukh", confidence=0.3062)},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=0.3062,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert res["confidence"] == 0.3062
+            assert res["requires_user_review"] is True
+            assert res["status"] == "partial"
+            assert "full_name" in res["extracted_fields"]
+
+    def test_empty_extraction_triggers_user_review(self, dummy_image_file, monkeypatch):
+        """Condition E: High confidence OCR but 0 extracted fields triggers requires_user_review=True and status=PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="No Structured Anchors Here", text_blocks=[], average_confidence=0.88)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=0.88,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert res["requires_user_review"] is True
+            assert res["status"] == "partial"
+            assert res["extracted_fields"] == {}
+
+    def test_unclassified_document_triggers_user_review(self, dummy_image_file, monkeypatch):
+        """Condition F: DocumentType.OTHER triggers requires_user_review=True and status=PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="Some text", text_blocks=[], average_confidence=0.92)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.OTHER,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Anand Kumar", confidence=0.92)},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=0.92,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert res["document_type"] == "other"
+            assert res["requires_user_review"] is True
+            assert res["status"] == "partial"
+
+    def test_unreadable_fields_trigger_user_review(self, dummy_image_file, monkeypatch):
+        """Condition C: Presence of unreadable fields triggers requires_user_review=True and status=PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="Some text", text_blocks=[], average_confidence=0.85)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Sunita Rao", confidence=0.85)},
+                 unreadable_fields=["annual_income"],
+                 requires_user_review=False,
+                 average_confidence=0.85,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert "annual_income" in res["unreadable_fields"]
+            assert res["requires_user_review"] is True
+            assert res["status"] == "partial"
+
+    def test_truncated_pdf_triggers_user_review(self, tmp_path, monkeypatch):
+        """Condition B: Truncation notice triggers requires_user_review=True and status=PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        from backend.ai.ocr.pdf_processor import PDFProcessingResult, PageExtractionResult
+        pdf_path = str(tmp_path / "long_doc.pdf")
+        doc = pymupdf.open()
+        p = doc.new_page()
+        p.insert_text((50, 50), "Page 1")
+        doc.save(pdf_path)
+        doc.close()
+
+        fake_pdf_res = PDFProcessingResult(
+            pages=[PageExtractionResult(page_number=1, is_digital=True, raw_text="Income Certificate\nName: Priya", text_blocks=[])],
+            total_pages=8,
+            processed_pages=5,
+            is_truncated=True,
+            truncation_notice="Document exceeded the 5-page processing limit; only the first 5 of 8 pages were processed.",
+        )
+
+        with patch("backend.ai.ocr.service.process_pdf", return_value=fake_pdf_res), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Priya", confidence=None)},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=None,
+             )):
+            res = extract_document_information(pdf_path)
+            assert res["requires_user_review"] is True
+            assert res["status"] == "partial"
+            assert "only the first 5 of 8 pages were processed" in res["error_message"]
+
+    def test_high_confidence_complete_extraction_does_not_force_review(self, dummy_image_file, monkeypatch):
+        """When all conditions are clean and confidence is high, preserves requires_user_review=False and status=SUCCESS."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="Clear text", text_blocks=[], average_confidence=0.94)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Kavita Nair", confidence=0.94)},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=0.94,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert res["confidence"] == 0.94
+            assert res["requires_user_review"] is False
+            assert res["status"] == "success"
+
+    def test_none_confidence_does_not_trigger_low_confidence_rule(self, dummy_image_file, monkeypatch):
+        """Condition D guard: confidence=None (e.g. digital PDF) is not treated as 0.0."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((10, 10, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=OCREngineResult(raw_text="Digital text", text_blocks=[], average_confidence=None)), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=ExtractionResult(
+                 document_type=DocumentType.INCOME_CERTIFICATE,
+                 extracted_fields={"full_name": ExtractedField(field_name="full_name", value="Kavita Nair", confidence=None)},
+                 unreadable_fields=[],
+                 requires_user_review=False,
+                 average_confidence=None,
+             )):
+            res = extract_document_information(dummy_image_file)
+            assert res["confidence"] is None
+            assert res["requires_user_review"] is False
+            assert res["status"] == "success"
+
+    def test_processing_error_remains_error(self, dummy_image_file, monkeypatch):
+        """Genuine processing exception produces status=ERROR, not PARTIAL."""
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", side_effect=RuntimeError("Unexpected tensor fault")):
+            res = extract_document_information(dummy_image_file)
+            assert res["status"] == "error"
+            assert res["requires_user_review"] is True
+            assert "Unexpected tensor fault" in res["error_message"]

@@ -178,17 +178,36 @@ def extract_document_information(document_path: str) -> dict:
             else extraction_res.average_confidence
         )
 
+        # Resolve confidence threshold safely from configuration (default 0.50)
+        conf_threshold = 0.50
+        if hasattr(ai_config, "ocr") and ai_config.ocr is not None:
+            if getattr(ai_config.ocr, "confidence_threshold", None) is not None:
+                conf_threshold = float(ai_config.ocr.confidence_threshold)
+
+        # Condition D: Low overall OCR confidence (None is preserved and not treated as zero)
+        is_low_confidence = (
+            overall_avg_conf is not None and overall_avg_conf < conf_threshold
+        )
+
+        # Condition E: No structured fields extracted
+        has_no_extracted_fields = len(extraction_res.extracted_fields) == 0
+
+        # Condition F: Unknown document type (DocumentType.OTHER)
+        is_unknown_doc_type = extraction_res.document_type == DocumentType.OTHER
+
+        # Unified manual review decision across all safety conditions (A through F)
         requires_review = (
-            extraction_res.requires_user_review
-            or truncation_notice is not None
-            or len(extraction_res.unreadable_fields) > 0
+            extraction_res.requires_user_review  # Condition A: Extractor requested review
+            or truncation_notice is not None     # Condition B: PDF truncation
+            or len(extraction_res.unreadable_fields) > 0  # Condition C: Unreadable fields
+            or is_low_confidence                 # Condition D: Low overall OCR confidence
+            or has_no_extracted_fields           # Condition E: No structured fields extracted
+            or is_unknown_doc_type               # Condition F: Unknown document type
         )
 
         elapsed = round(time.monotonic() - start_time, 4)
 
-        status = AIResponseStatus.SUCCESS
-        if truncation_notice is not None or len(extraction_res.unreadable_fields) > 0:
-            status = AIResponseStatus.PARTIAL
+        status = AIResponseStatus.PARTIAL if requires_review else AIResponseStatus.SUCCESS
 
         response = DocumentExtractionResponse(
             status=status,
