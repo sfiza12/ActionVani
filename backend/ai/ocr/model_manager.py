@@ -31,10 +31,20 @@ READER_LANGUAGE_CONFIGS: Dict[str, List[str]] = {
 }
 
 # Mapping from language code to required weight filenames in ~/.EasyOCR/model/
+#
+# Verified against EasyOCR v1.7.x config (easyocr.config.recognition_models):
+#   - 'en'  → gen2['english_g2']  → filename: 'english_g2.pth'    (unchanged)
+#   - 'hi'  → gen1['devanagari_g1'] → filename: 'devanagari.pth'  (corrected: was 'devanagari_g1.pth')
+#   - 'kn'  → gen2['kannada_g2']  → filename: 'kannada.pth'       (corrected: was 'kannada_g2.pth')
+#
+# Verification method:
+#   import easyocr.config as c
+#   {k: v['filename'] for grp in c.recognition_models.values() for k, v in grp.items()
+#    if any(x in k for x in ('english', 'devanagari', 'kannada'))}
 EXPECTED_MODEL_WEIGHTS: Dict[str, List[str]] = {
     "en": ["craft_mlt_25k.pth", "english_g2.pth"],
-    "hi": ["craft_mlt_25k.pth", "devanagari_g1.pth"],
-    "kn": ["craft_mlt_25k.pth", "kannada_g2.pth"],
+    "hi": ["craft_mlt_25k.pth", "devanagari.pth"],
+    "kn": ["craft_mlt_25k.pth", "kannada.pth"],
 }
 
 
@@ -46,11 +56,12 @@ class ModelManager:
       1. At most ONE EasyOCR reader is resident in GPU memory at any time.
       2. Thread-safe reader checkout via contextmanager: active readers are never
          unloaded or replaced while in use by another thread.
-      3. Missing weights raise AIModelUnavailableError when downloads are disabled.
+      3. Missing weights raise AIModelUnavailableError when downloads are disabled,
+         preventing any EasyOCR reader construction or network requests.
       4. Automatic fallback to CPU if CUDA OOM occurs.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, download_enabled: Optional[bool] = None) -> None:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._active_lang: Optional[str] = None
@@ -58,13 +69,47 @@ class ModelManager:
         self._active_device: Optional[str] = None
         self._active_users: int = 0
         self._storage_dir: Optional[str] = os.getenv("EASYOCR_MODULE_PATH") or os.path.expanduser("~/.EasyOCR")
+        self.download_enabled: Optional[bool] = download_enabled
+
+    def _is_download_enabled(self, explicit_override: Optional[bool] = None) -> bool:
+        """
+        Resolve whether downloads are allowed.
+        Precedence:
+          1. Explicit parameter passed to acquire_reader.
+          2. Instance-level attribute self.download_enabled.
+          3. Environment variable ACTIONVANI_OCR_DOWNLOAD_ENABLED.
+          4. Default: False (safe by default, zero network downloads).
+        """
+        if explicit_override is not None:
+            return explicit_override
+        if self.download_enabled is not None:
+            return self.download_enabled
+        env_val = os.getenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "").strip().lower()
+        return env_val in ("true", "1", "yes")
+
+    def _get_model_dir(self) -> str:
+        """
+        Return the exact directory containing model weight files.
+        EasyOCR's model_storage_directory expects the direct folder where .pth
+        files reside (e.g. ~/.EasyOCR/model).
+        """
+        if not self._storage_dir:
+            return ""
+        norm = os.path.normpath(self._storage_dir)
+        if os.path.basename(norm).lower() == "model":
+            return norm
+        sub_model = os.path.join(norm, "model")
+        if os.path.isdir(sub_model):
+            return sub_model
+        return sub_model
 
     def _are_weights_present(self, lang_code: str) -> bool:
-        """Check if required model weights exist locally in the storage directory."""
-        if not self._storage_dir:
-            return False
-        model_dir = os.path.join(self._storage_dir, "model")
-        if not os.path.isdir(model_dir):
+        """
+        Check if both required detection and recognition model weights exist
+        locally in the model storage directory.
+        """
+        model_dir = self._get_model_dir()
+        if not model_dir or not os.path.isdir(model_dir):
             return False
         required_files = EXPECTED_MODEL_WEIGHTS.get(lang_code, ["craft_mlt_25k.pth"])
         for fname in required_files:
@@ -84,19 +129,20 @@ class ModelManager:
         import easyocr
 
         lang_list = READER_LANGUAGE_CONFIGS.get(lang_code, ["en"])
+        model_dir = self._get_model_dir()
 
-        # Check weights before attempting to load (Mandatory correction 7 & 8)
+        # Check weights before attempting to load (Mandatory correction: zero network calls)
         if not download_enabled and not self._are_weights_present(lang_code):
             raise AIModelUnavailableError(
                 message=(
                     f"EasyOCR model weights for language '{lang_code}' ({lang_list}) "
-                    f"are not installed locally in '{self._storage_dir}/model'. "
+                    f"are not installed locally in '{model_dir}'. "
                     "Automatic model downloading is disabled in this environment."
                 ),
                 details={
                     "language": lang_code,
                     "lang_list": lang_list,
-                    "storage_dir": self._storage_dir,
+                    "storage_dir": model_dir,
                     "download_enabled": False,
                 },
             )
@@ -105,11 +151,17 @@ class ModelManager:
             reader = easyocr.Reader(
                 lang_list=lang_list,
                 gpu=use_gpu,
-                model_storage_directory=self._storage_dir,
+                model_storage_directory=model_dir,
                 download_enabled=download_enabled,
                 verbose=False,
             )
             return reader
+        except FileNotFoundError as exc:
+            # EasyOCR raises FileNotFoundError when weights are missing and download_enabled=False
+            raise AIModelUnavailableError(
+                message=f"EasyOCR model weights missing for '{lang_code}': {exc}",
+                details={"language": lang_code, "gpu": use_gpu, "error": str(exc)},
+            ) from exc
         except easyocr.utils.EasyOCRError as exc:
             raise AIModelUnavailableError(
                 message=f"EasyOCR initialization failed for '{lang_code}': {exc}",
@@ -150,6 +202,7 @@ class ModelManager:
         self,
         lang_code: str = "en",
         force_cpu: bool = False,
+        download_enabled: Optional[bool] = None,
     ) -> Generator[Any, None, None]:
         """
         Thread-safe context manager to acquire the reader for a specified language.
@@ -163,12 +216,14 @@ class ModelManager:
         Args:
             lang_code: Language identifier ('en', 'hi', 'kn').
             force_cpu: When True, initializes on CPU regardless of CUDA availability.
+            download_enabled: When set, overrides environment and instance download policy.
 
         Yields:
             EasyOCR Reader instance.
         """
-        norm_lang = lang_code.lower() if lang_code in READER_LANGUAGE_CONFIGS else "en"
-        download_enabled = os.getenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "").strip().lower() in ("true", "1", "yes")
+        clean_lang = lang_code.strip().lower() if isinstance(lang_code, str) else "en"
+        norm_lang = clean_lang if clean_lang in READER_LANGUAGE_CONFIGS else "en"
+        resolved_download = self._is_download_enabled(download_enabled)
 
         target_device = "cpu"
         if not force_cpu:
@@ -199,7 +254,7 @@ class ModelManager:
                     self._active_reader = self._instantiate_reader(
                         lang_code=norm_lang,
                         use_gpu=use_gpu,
-                        download_enabled=download_enabled,
+                        download_enabled=resolved_download,
                     )
                     self._active_lang = norm_lang
                     self._active_device = target_device
@@ -214,7 +269,7 @@ class ModelManager:
                         self._active_reader = self._instantiate_reader(
                             lang_code=norm_lang,
                             use_gpu=False,
-                            download_enabled=download_enabled,
+                            download_enabled=resolved_download,
                         )
                         self._active_lang = norm_lang
                         self._active_device = "cpu"

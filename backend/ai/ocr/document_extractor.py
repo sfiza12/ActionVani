@@ -30,12 +30,18 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 DOCUMENT_TYPE_KEYWORDS: List[Tuple[List[str], DocumentType]] = [
-    # Aadhaar
+    # Aadhaar — requires at least one authoritative keyword; a bare 12-digit
+    # number is NOT a sufficient signal (handled separately in extraction logic).
     (
         [
-            "aadhaar", "aadhar", "unique identification", "uidai", "mera aadhaar",
-            "आधार", "विशिष्ट पहचान", "भारतीय विशिष्ट पहचान",
-            "ಆಧಾರ್", "ವಿಶಿಷ್ಟ ಗುರುತಿನ",
+            # English
+            "aadhaar", "aadhar", "unique identification authority", "uidai",
+            "mera aadhaar", "government of india",
+            # Hindi
+            "आधार", "भारत सरकार", "विशिष्ट पहचान", "भारतीय विशिष्ट पहचान",
+            "आम आदमी का अधिकार",
+            # Kannada
+            "ಆಧಾರ್", "ಭಾರತ ಸರ್ಕಾರ", "ವಿಶಿಷ್ಟ ಗುರುತಿನ",
         ],
         DocumentType.AADHAAR,
     ),
@@ -145,12 +151,24 @@ FIELD_ANCHORS: Dict[str, List[str]] = {
         "ಜನ್ಮ ದಿನಾಂಕ", "ಹುಟ್ಟಿದ ದಿನಾಂಕ",
     ],
     "id_number": [
-        # English
-        "aadhaar no", "aadhar no", "uid no", "id number", "card no",
+        # English — explicit Aadhaar / UID anchor labels only.
+        # A bare 12-digit number on its own is NOT extracted without label context.
+        "aadhaar no", "aadhar no", "uid no", "unique id no", "id number", "card no",
+        "aadhaar number", "aadhar number",
         # Hindi
-        "आधार नंबर", "आधार क्रमांक", "पहचान संख्या",
+        "आधार नंबर", "आधार क्रमांक", "पहचान संख्या", "यूआईडी",
         # Kannada
         "ಆಧಾರ್ ಸಂಖ್ಯೆ", "ಗುರುತಿನ ಚೀಟಿ ಸಂಖ್ಯೆ",
+    ],
+    # Year of Birth: labelled values only ("Year of Birth: 1982", "जन्म वर्ष: 1982").
+    # A bare 4-digit number is NOT extracted.
+    "year_of_birth": [
+        # English
+        "year of birth", "birth year", "yob",
+        # Hindi
+        "जन्म वर्ष", "जन्म का वर्ष",
+        # Kannada
+        "ಜನ್ಮ ವರ್ಷ",
     ],
 }
 
@@ -201,6 +219,30 @@ def normalize_date(raw_value: str) -> Optional[str]:
 
             if 1 <= month <= 12 and 1 <= day <= 31 and 1900 <= year <= 2100:
                 return f"{day:02d}/{month:02d}/{year:04d}"
+    return None
+
+
+# Year-of-birth pattern: exactly 4 digits representing a plausible birth year.
+_YEAR_PATTERN = re.compile(r"\b((?:19|20)\d{2})\b")
+
+
+def normalize_year_of_birth(raw_value: str) -> Optional[str]:
+    """
+    Extract a plausible Year of Birth from a labelled string such as
+    "Year of Birth: 1982" or "जन्म वर्ष: 1982".
+
+    Rules:
+      - Accepts a 4-digit year in the range 1900–2099 only.
+      - Returns the year as a plain string (e.g. "1982") — NOT a full date.
+      - Does NOT convert a standalone year to "01/01/YYYY"; callers must
+        store the result directly in a "year_of_birth" field.
+      - Returns None if no plausible year is found in the value portion.
+    """
+    match = _YEAR_PATTERN.search(raw_value)
+    if match:
+        year = int(match.group(1))
+        if 1900 <= year <= 2099:
+            return str(year)
     return None
 
 
@@ -341,7 +383,7 @@ class DocumentInformationExtractor:
         visual_confidences: List[float] = []
 
         # Target fields to extract based on document type
-        target_fields = ["applicant_name", "date_of_birth", "id_number"]
+        target_fields = ["applicant_name", "date_of_birth", "id_number", "year_of_birth"]
         if doc_type == DocumentType.INCOME_CERTIFICATE:
             target_fields = ["applicant_name", "father_name", "annual_income", "certificate_number", "date_of_issue"]
         elif doc_type == DocumentType.CASTE_CERTIFICATE:
@@ -414,7 +456,17 @@ class DocumentInformationExtractor:
 
             # --- Outcome Handling ---
             if matched_value:
-                field_key = "full_name" if target == "applicant_name" else target
+                # Map internal field names to output schema field keys
+                if target == "applicant_name":
+                    field_key = "full_name"
+                elif target == "year_of_birth":
+                    # Store as "year_of_birth" — not date_of_birth.
+                    # The existing schema's ExtractedField.value is a plain
+                    # string, so storing "1982" is schema-compatible.
+                    # We do NOT convert to a full date (Phase 2B constraint).
+                    field_key = "year_of_birth"
+                else:
+                    field_key = target
                 extracted_fields[field_key] = ExtractedField(
                     field_name=field_key,
                     value=matched_value,
@@ -427,7 +479,12 @@ class DocumentInformationExtractor:
                         requires_review = True
             elif anchor_found:
                 # Anchor was detected on document, but value could not be read or validated
-                field_key = "full_name" if target == "applicant_name" else target
+                if target == "applicant_name":
+                    field_key = "full_name"
+                elif target == "year_of_birth":
+                    field_key = "year_of_birth"
+                else:
+                    field_key = target
                 unreadable_fields.append(field_key)
                 requires_review = True
 
@@ -449,6 +506,9 @@ class DocumentInformationExtractor:
             return normalize_income(candidate)
         elif field_type in ("date_of_birth", "date_of_issue"):
             return normalize_date(candidate)
+        elif field_type == "year_of_birth":
+            # Labelled Year of Birth: return as a plain year string, never a full date.
+            return normalize_year_of_birth(candidate)
         elif field_type in ("applicant_name", "father_name"):
             return normalize_name(candidate)
         elif field_type in ("certificate_number", "id_number"):

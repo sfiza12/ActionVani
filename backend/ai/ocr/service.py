@@ -6,16 +6,25 @@ Pipeline:
   2. Mock-mode dispatch: returns deterministic mock if mock mode is active.
   3. Format routing:
      - PDF: pdf_processor (digital text extraction + scanned page rasterization, 5-page cap).
-     - Images: image_preprocessing (decompression bomb check, 25 MP limit, EXIF orientation).
+     - Images: image_preprocessing (decompression bomb check, 25 MP limit, EXIF orientation,
+               conservative 2× Lanczos upscaling for small images).
   4. Recognition: engine.run_ocr on scanned pages or direct images.
-  5. Information Extraction: document_extractor (multilingual anchors, spatial layout, semantic validation).
-  6. Return DocumentExtractionResponse with measured execution time and is_mock=False.
+  5. Bilingual fallback (Phase 2B):
+     - If the initial English result is classified as OTHER or has low confidence,
+       and Hindi-English weights are locally available, the Hindi-English reader is
+       attempted.  The result with better classification or more extracted fields is
+       selected.  Phase 1 manual-review conditions are applied to whichever result is
+       chosen.  If the bilingual attempt fails, the original English result is preserved.
+  6. Information Extraction: document_extractor (multilingual anchors, spatial layout, semantic validation).
+  7. Return DocumentExtractionResponse with measured execution time and is_mock=False.
 
 Guarantees:
   - Frozen signature: extract_document_information(document_path: str) -> dict
   - Never logs personal document contents (zero PII logging).
   - Digital PDF text confidence is None, not 1.0 (never fabricated).
   - Truncated PDFs explicitly report truncation notice.
+  - Bilingual fallback never downloads models automatically.
+  - Bilingual fallback failure preserves the original English result.
 """
 
 import logging
@@ -43,12 +52,157 @@ from backend.ai.ocr.image_preprocessing import (
     load_and_preprocess_image,
     validate_image_path,
 )
+from backend.ai.ocr.model_manager import ocr_model_manager
 from backend.ai.ocr.pdf_processor import process_pdf, validate_pdf_path
 
 logger = logging.getLogger(__name__)
 
 # Complete list of supported document extensions
 SUPPORTED_EXTENSIONS = SUPPORTED_IMAGE_EXTENSIONS + (".pdf",)
+
+# ---------------------------------------------------------------------------
+# Bilingual fallback configuration
+# ---------------------------------------------------------------------------
+#
+# Phase 2B: When initial English OCR returns DocumentType.OTHER or has
+# confidence below the confidence threshold, the pipeline checks whether the
+# Hindi-English reader weights are available locally.  If they are, a second
+# OCR pass is attempted with the Hindi-English reader.
+#
+# The "better" result is selected using the following scoring heuristic:
+#   1. A known document type (not OTHER) scores +2.
+#   2. Each extracted structured field scores +1.
+#   3. A higher average OCR confidence (up to +1 fractional point) is added.
+#
+# If the bilingual attempt raises ANY exception (missing weights, CUDA OOM,
+# EasyOCR initialization failure), the original English result is used and the
+# exception is logged at WARNING level — it is never propagated to the caller.
+#
+# This avoids keeping both readers in GPU memory simultaneously: the model
+# manager's existing single-active-reader lifecycle ensures the English reader
+# is unloaded before the Hindi-English reader is loaded.
+#
+# No automatic model downloads are performed; the check uses the model
+# manager's existing _are_weights_present() method.
+
+_BILINGUAL_FALLBACK_LANG = "hi"  # Hindi-English reader key in model_manager
+
+
+def _score_ocr_result(
+    full_text: str,
+    extracted_fields: dict,
+    document_type: "DocumentType",
+    avg_confidence: Optional[float],
+) -> float:
+    """
+    Compute a simple scalar score for comparing two OCR results.
+
+    Higher is better.  The score is not a probability; it is a comparison
+    heuristic only and must not be surfaced to the user.
+    """
+    from backend.ai.common.schemas import DocumentType as DT  # local to avoid circular
+    score = 0.0
+    if document_type != DT.OTHER:
+        score += 2.0
+    score += len(extracted_fields)
+    if avg_confidence is not None:
+        score += avg_confidence  # adds up to 1.0
+    return score
+
+
+def _run_bilingual_fallback_if_beneficial(
+    image_array: "Any",
+    en_full_text: str,
+    en_text_blocks: "List[Dict[str, Any]]",
+    en_avg_confidence: Optional[float],
+    conf_threshold: float,
+) -> "Optional[tuple]":
+    """
+    Attempt a bilingual Hindi-English OCR pass when the English result is
+    likely to be insufficient.
+
+    Returns:
+        (full_text, text_blocks, avg_confidence) tuple from the bilingual
+        pass if it scores better than the English result, otherwise None.
+
+    Never raises: any exception is caught, logged, and returns None.
+    """
+    from backend.ai.common.schemas import DocumentType as DT  # avoid circular import
+
+    # Pre-classify the English result to decide whether fallback is worth trying
+    en_extraction = document_extractor.extract(
+        full_text=en_full_text, text_blocks=en_text_blocks
+    )
+    en_is_weak = (
+        en_extraction.document_type == DT.OTHER
+        or (en_avg_confidence is not None and en_avg_confidence < conf_threshold)
+    )
+
+    if not en_is_weak:
+        logger.debug("Bilingual fallback skipped: English OCR result is sufficiently reliable.")
+        return None
+
+    # Check whether Hindi-English weights are locally available (no downloads)
+    if not ocr_model_manager._are_weights_present(_BILINGUAL_FALLBACK_LANG):
+        logger.debug(
+            "Bilingual fallback skipped: Hindi-English weights not present locally."
+        )
+        return None
+
+    logger.info(
+        "English OCR produced weak result (doc_type=%s, conf=%s). "
+        "Attempting Hindi-English bilingual fallback.",
+        en_extraction.document_type,
+        en_avg_confidence,
+    )
+
+    try:
+        bi_ocr_res = run_ocr(image=image_array, language_hint=_BILINGUAL_FALLBACK_LANG)
+    except Exception as exc:
+        logger.warning(
+            "Bilingual OCR fallback failed (%s: %s). Retaining English result.",
+            type(exc).__name__,
+            exc,
+        )
+        return None
+
+    # Compare the two results using the scoring heuristic
+    bi_extraction = document_extractor.extract(
+        full_text=bi_ocr_res.raw_text or "",
+        text_blocks=bi_ocr_res.text_blocks,
+    )
+
+    en_score = _score_ocr_result(
+        en_full_text,
+        en_extraction.extracted_fields,
+        en_extraction.document_type,
+        en_avg_confidence,
+    )
+    bi_score = _score_ocr_result(
+        bi_ocr_res.raw_text or "",
+        bi_extraction.extracted_fields,
+        bi_extraction.document_type,
+        bi_ocr_res.average_confidence,
+    )
+
+    logger.debug(
+        "OCR result scores — English: %.3f | Bilingual: %.3f", en_score, bi_score
+    )
+
+    if bi_score > en_score:
+        logger.info(
+            "Bilingual result selected (score %.3f > %.3f).",
+            bi_score,
+            en_score,
+        )
+        return (
+            bi_ocr_res.raw_text or "",
+            bi_ocr_res.text_blocks,
+            bi_ocr_res.average_confidence,
+        )
+
+    logger.debug("English result retained (score %.3f >= bilingual %.3f).", en_score, bi_score)
+    return None
 
 
 def _is_mock_mode() -> bool:
@@ -126,6 +280,13 @@ def extract_document_information(document_path: str) -> dict:
     truncation_notice: Optional[str] = None
     default_lang = ai_config.default_language or "en"
 
+    # Resolve confidence threshold before the try block so it is available
+    # in the bilingual fallback helper inside the image branch.
+    conf_threshold = 0.50
+    if hasattr(ai_config, "ocr") and ai_config.ocr is not None:
+        if getattr(ai_config.ocr, "confidence_threshold", None) is not None:
+            conf_threshold = float(ai_config.ocr.confidence_threshold)
+
     try:
         # --- PDF Processing Branch ---
         if ext == ".pdf":
@@ -164,6 +325,23 @@ def extract_document_information(document_path: str) -> dict:
             if ocr_res.average_confidence is not None:
                 visual_confidences.append(ocr_res.average_confidence)
 
+            # --- Phase 2B: Bilingual fallback for uncertain English results ---
+            # Only attempted for image paths (not PDFs, which may mix digital text
+            # and rasterized pages with complex state to re-process).
+            fallback = _run_bilingual_fallback_if_beneficial(
+                image_array=image_array,
+                en_full_text=ocr_res.raw_text or "",
+                en_text_blocks=ocr_res.text_blocks,
+                en_avg_confidence=ocr_res.average_confidence,
+                conf_threshold=conf_threshold,
+            )
+            if fallback is not None:
+                # Replace English result with the superior bilingual result
+                bi_text, bi_blocks, bi_conf = fallback
+                full_text_parts = [bi_text] if bi_text else []
+                aggregated_blocks = bi_blocks
+                visual_confidences = [bi_conf] if bi_conf is not None else []
+
         combined_text = "\n\n".join(full_text_parts).strip()
 
         # --- Structured Information Extraction ---
@@ -179,10 +357,8 @@ def extract_document_information(document_path: str) -> dict:
         )
 
         # Resolve confidence threshold safely from configuration (default 0.50)
-        conf_threshold = 0.50
-        if hasattr(ai_config, "ocr") and ai_config.ocr is not None:
-            if getattr(ai_config.ocr, "confidence_threshold", None) is not None:
-                conf_threshold = float(ai_config.ocr.confidence_threshold)
+        # NOTE: conf_threshold is now computed before the try block; this comment
+        # is retained for documentation purposes only.
 
         # Condition D: Low overall OCR confidence (None is preserved and not treated as zero)
         is_low_confidence = (

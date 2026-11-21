@@ -6,6 +6,10 @@ Responsibilities:
   - Enforces decompression bomb and maximum pixel limits (rejects rather than downscales).
   - Handles corrupted and unreadable image files safely.
   - Corrects EXIF rotation and converts images to RGB NumPy arrays for OCR processing.
+  - Applies conservative low-resolution upscaling (2× Lanczos) for small images whose
+    minimum dimension is below UPSCALE_MIN_DIMENSION_THRESHOLD, improving CRAFT text
+    detector performance on card-sized scans (e.g. 457 × 317 px Aadhaar-style images).
+  - Composites RGBA / transparent images onto a white background before RGB conversion.
   - Zero PII logging.
 """
 
@@ -17,6 +21,36 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from backend.ai.common.exceptions import AIFileError, AIInputError
+
+# ---------------------------------------------------------------------------
+# Low-resolution upscaling configuration
+# ---------------------------------------------------------------------------
+#
+# Phase 2B: If the minimum image dimension (min of width, height) is below this
+# threshold, the image is upscaled 2× using Lanczos resampling before recognition.
+#
+# Rationale: EasyOCR's CRAFT text detector performs best when character glyph
+# heights are ~24–32 px.  On typical government identity cards (457 × 317 px),
+# body text glyphs are only 6–9 px, causing stroke confusion.  2× Lanczos
+# upscaling raises glyph heights to ~14–18 px, significantly reducing
+# misrecognition (e.g. digit '8' read as '3').
+#
+# Conservative threshold choice:
+#   - The failing image is 457 × 317 px (min = 317).
+#   - The existing test suite uses images as small as 10 × 10 px (created
+#     purely for validation logic – not OCR quality).  To avoid bloating
+#     those in-memory arrays, the threshold is set to 400 px so that only
+#     real-world small documents are upscaled.
+#   - Images with min_dim ≥ 400 px are already large enough for CRAFT and
+#     are left unchanged.
+#   - The post-upscale pixel count is re-validated against MAX_IMAGE_PIXELS.
+#
+# This constant is intentionally not configurable via env-var; changing it
+# should be done deliberately with a code review.
+UPSCALE_MIN_DIMENSION_THRESHOLD: int = 400
+
+# Upscale factor applied when min dimension is below the threshold.
+UPSCALE_FACTOR: int = 2
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +173,82 @@ def get_image_dimensions(image_path: str) -> Tuple[int, int]:
     return width, height
 
 
+def _composite_rgba_on_white(img: Image.Image) -> Image.Image:
+    """
+    Composite an RGBA / transparent image onto a white RGB background.
+
+    This prevents transparent regions from collapsing to black (or garbage
+    values) when the image is later converted to RGB, which could confuse the
+    OCR text detector.
+
+    Args:
+        img: A Pillow image in any mode.
+
+    Returns:
+        Image.Image: Pillow image in RGBA mode composited onto white,
+                     ready for final .convert("RGB").
+    """
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        background.paste(rgba, mask=rgba.split()[3])  # alpha channel as mask
+        return background
+    return img
+
+
+def _apply_conservative_upscaling(img: Image.Image) -> Image.Image:
+    """
+    Apply 2× Lanczos upscaling when the minimum image dimension is below
+    UPSCALE_MIN_DIMENSION_THRESHOLD.
+
+    Post-upscale pixel count is verified against MAX_IMAGE_PIXELS to guard
+    against accidental memory exhaustion.  If the upscaled image would
+    exceed the limit it is returned at the original size (upscaling is
+    silently skipped so the pipeline can still run, albeit at lower quality).
+
+    Args:
+        img: A Pillow image (after EXIF correction, before RGB conversion).
+
+    Returns:
+        Image.Image: Upscaled image, or the original image if upscaling is
+                     not applicable or would exceed the pixel limit.
+    """
+    w, h = img.size
+    min_dim = min(w, h)
+    if min_dim >= UPSCALE_MIN_DIMENSION_THRESHOLD:
+        return img  # Already large enough — no upscaling needed.
+
+    new_w = w * UPSCALE_FACTOR
+    new_h = h * UPSCALE_FACTOR
+
+    if new_w * new_h > MAX_IMAGE_PIXELS:
+        logger.warning(
+            "Upscaling skipped: %dx%d → %dx%d would exceed MAX_IMAGE_PIXELS (%d). "
+            "Proceeding with original dimensions.",
+            w, h, new_w, new_h, MAX_IMAGE_PIXELS,
+        )
+        return img
+
+    logger.debug(
+        "Applying 2× Lanczos upscaling: %dx%d → %dx%d (min_dim %d < threshold %d).",
+        w, h, new_w, new_h, min_dim, UPSCALE_MIN_DIMENSION_THRESHOLD,
+    )
+    return img.resize((new_w, new_h), Image.LANCZOS)
+
+
 def load_and_preprocess_image(image_path: str) -> np.ndarray:
     """
-    Load an image, correct EXIF orientation, convert to RGB, and return as a NumPy array.
+    Load an image, correct EXIF orientation, composite transparency, apply
+    conservative low-resolution upscaling, convert to RGB, and return as a
+    NumPy array.
+
+    Changes from Phase 2A audit:
+      - RGBA / transparent images are composited onto a white background
+        before RGB conversion to prevent artefacts.
+      - Images whose minimum dimension is below UPSCALE_MIN_DIMENSION_THRESHOLD
+        (400 px) are upscaled 2× with Lanczos resampling.  This improves
+        CRAFT glyph detection on small government-card scans without
+        modifying larger documents.
 
     Args:
         image_path: Local filesystem path to the image.
@@ -158,10 +265,17 @@ def load_and_preprocess_image(image_path: str) -> np.ndarray:
 
     try:
         with Image.open(clean_path) as img:
-            # Apply EXIF rotation if present
+            # 1. Correct EXIF orientation (preserves existing behaviour)
             transposed = ImageOps.exif_transpose(img)
-            # Convert to RGB (handles RGBA, Palette, Grayscale, etc.)
-            rgb_img = transposed.convert("RGB")
+
+            # 2. Composite transparency onto white background (Phase 2B)
+            composited = _composite_rgba_on_white(transposed)
+
+            # 3. Conservative 2× Lanczos upscaling for low-resolution images (Phase 2B)
+            upscaled = _apply_conservative_upscaling(composited)
+
+            # 4. Final RGB conversion (handles Palette, Grayscale, etc.)
+            rgb_img = upscaled.convert("RGB")
             arr = np.array(rgb_img, dtype=np.uint8)
             return arr
     except AIFileError:

@@ -45,9 +45,11 @@ from backend.ai.ocr.document_extractor import (
     normalize_id_number,
     normalize_income,
     normalize_name,
+    normalize_year_of_birth,
 )
 from backend.ai.ocr.engine import OCREngineResult, run_ocr
 from backend.ai.ocr.image_preprocessing import (
+    UPSCALE_MIN_DIMENSION_THRESHOLD,
     get_image_dimensions,
     load_and_preprocess_image,
     validate_image_path,
@@ -67,12 +69,12 @@ class TestImagePreprocessing:
     def test_valid_image_loading(self, tmp_path):
         """A valid PNG image is loaded and converted to RGB NumPy array."""
         img_path = str(tmp_path / "valid.png")
-        img = Image.new("RGB", (200, 100), color=(255, 255, 255))
+        img = Image.new("RGB", (800, 600), color=(255, 255, 255))
         img.save(img_path)
 
         arr = load_and_preprocess_image(img_path)
         assert isinstance(arr, np.ndarray)
-        assert arr.shape == (100, 200, 3)
+        assert arr.shape == (600, 800, 3)
         assert arr.dtype == np.uint8
 
     def test_unsupported_image_extension(self, tmp_path):
@@ -251,9 +253,10 @@ class TestPDFProcessing:
 class TestModelManagerAndEngine:
     """Tests for thread safety, single-active reader lifecycle, and CPU fallback."""
 
-    def test_missing_weights_raises_unavailable_error(self, tmp_path):
+    def test_missing_weights_raises_unavailable_error(self, tmp_path, monkeypatch):
         """When download is disabled and weights do not exist, raises AIModelUnavailableError."""
-        mgr = ModelManager()
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
         mgr._storage_dir = str(tmp_path / "empty_models")
 
         with pytest.raises(AIModelUnavailableError) as exc_info:
@@ -284,6 +287,38 @@ class TestModelManagerAndEngine:
         mgr.unload()
         assert mgr._active_reader is None
         assert mgr._active_lang is None
+
+    def test_uppercase_language_codes_select_correct_models(self):
+        """Uppercase codes like 'HI' and 'KN' are normalized before checking configs."""
+        mgr = ModelManager()
+        mock_reader = MagicMock()
+
+        instantiated_langs = []
+
+        def fake_instantiate(lang_code, use_gpu, download_enabled):
+            instantiated_langs.append(lang_code)
+            return mock_reader
+
+        with patch.object(mgr, "_instantiate_reader", side_effect=fake_instantiate):
+            # Test "HI" selects Hindi
+            with mgr.acquire_reader("HI", force_cpu=True) as r:
+                assert r == mock_reader
+                assert mgr._active_lang == "hi"
+            assert instantiated_langs[-1] == "hi"
+
+            # Test "KN" selects Kannada
+            with mgr.acquire_reader("KN", force_cpu=True) as r:
+                assert r == mock_reader
+                assert mgr._active_lang == "kn"
+            assert instantiated_langs[-1] == "kn"
+
+            # Test "EN" selects English
+            with mgr.acquire_reader("EN", force_cpu=True) as r:
+                assert r == mock_reader
+                assert mgr._active_lang == "en"
+            assert instantiated_langs[-1] == "en"
+
+        mgr.unload()
 
     def test_simulated_cuda_oom_fallback(self):
         """Simulated CUDA out of memory error triggers fallback to CPU."""
@@ -663,3 +698,653 @@ class TestServiceReviewDecisionLogic:
             assert res["status"] == "error"
             assert res["requires_user_review"] is True
             assert "Unexpected tensor fault" in res["error_message"]
+
+
+# ==============================================================================
+# 7. Phase 2B – Model Weight Filename Corrections
+# ==============================================================================
+
+class TestModelWeightFilenameCorrections:
+    """
+    Verify that EXPECTED_MODEL_WEIGHTS uses the actual EasyOCR on-disk filenames:
+      - 'en'  → craft_mlt_25k.pth, english_g2.pth
+      - 'hi'  → craft_mlt_25k.pth, devanagari.pth   (was: devanagari_g1.pth)
+      - 'kn'  → craft_mlt_25k.pth, kannada.pth       (was: kannada_g2.pth)
+    """
+
+    def test_english_weights_expected_filenames(self):
+        from backend.ai.ocr.model_manager import EXPECTED_MODEL_WEIGHTS
+        assert "english_g2.pth" in EXPECTED_MODEL_WEIGHTS["en"]
+        assert "craft_mlt_25k.pth" in EXPECTED_MODEL_WEIGHTS["en"]
+
+    def test_hindi_weights_expected_filename_is_devanagari_pth(self):
+        """Corrected: Hindi weight is 'devanagari.pth', not 'devanagari_g1.pth'."""
+        from backend.ai.ocr.model_manager import EXPECTED_MODEL_WEIGHTS
+        assert "devanagari.pth" in EXPECTED_MODEL_WEIGHTS["hi"]
+        assert "devanagari_g1.pth" not in EXPECTED_MODEL_WEIGHTS["hi"]
+        assert "craft_mlt_25k.pth" in EXPECTED_MODEL_WEIGHTS["hi"]
+
+    def test_kannada_weights_expected_filename_is_kannada_pth(self):
+        """Corrected: Kannada weight is 'kannada.pth', not 'kannada_g2.pth'."""
+        from backend.ai.ocr.model_manager import EXPECTED_MODEL_WEIGHTS
+        assert "kannada.pth" in EXPECTED_MODEL_WEIGHTS["kn"]
+        assert "kannada_g2.pth" not in EXPECTED_MODEL_WEIGHTS["kn"]
+        assert "craft_mlt_25k.pth" in EXPECTED_MODEL_WEIGHTS["kn"]
+
+    def test_hindi_weights_present_check_matches_actual_cache(self, tmp_path):
+        """_are_weights_present('hi') returns True when devanagari.pth exists."""
+        from backend.ai.ocr.model_manager import ModelManager
+        mgr = ModelManager()
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        # Create the corrected filenames
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"fake")
+        (model_dir / "devanagari.pth").write_bytes(b"fake")
+        mgr._storage_dir = str(tmp_path)
+        assert mgr._are_weights_present("hi") is True
+
+    def test_hindi_weights_absent_when_old_filename_used(self, tmp_path):
+        """_are_weights_present('hi') returns False if only the old devanagari_g1.pth exists."""
+        from backend.ai.ocr.model_manager import ModelManager
+        mgr = ModelManager()
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"fake")
+        # Deliberately create only the OLD filename that should no longer match
+        (model_dir / "devanagari_g1.pth").write_bytes(b"fake")
+        mgr._storage_dir = str(tmp_path)
+        assert mgr._are_weights_present("hi") is False
+
+    def test_kannada_weights_present_check_matches_actual_cache(self, tmp_path):
+        """_are_weights_present('kn') returns True when kannada.pth exists."""
+        from backend.ai.ocr.model_manager import ModelManager
+        mgr = ModelManager()
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"fake")
+        (model_dir / "kannada.pth").write_bytes(b"fake")
+        mgr._storage_dir = str(tmp_path)
+        assert mgr._are_weights_present("kn") is True
+
+    def test_missing_hindi_weights_raises_error_with_downloads_disabled(self, tmp_path, monkeypatch):
+        """When Hindi weights are absent and download is disabled, AIModelUnavailableError is raised."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager()
+        mgr._storage_dir = str(tmp_path / "empty")
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader(lang_code="hi", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_missing_kannada_weights_raises_error_with_downloads_disabled(self, tmp_path, monkeypatch):
+        """When Kannada weights are absent and download is disabled, AIModelUnavailableError is raised."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager()
+        mgr._storage_dir = str(tmp_path / "empty")
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader(lang_code="kn", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_missing_english_detection_weights_raises_error(self, tmp_path, monkeypatch):
+        """Missing craft_mlt_25k.pth raises AIModelUnavailableError when downloads are disabled."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        # Create recognition weight only; detection weight craft_mlt_25k.pth is missing
+        (model_dir / "english_g2.pth").write_bytes(b"dummy")
+        mgr._storage_dir = str(tmp_path)
+
+        assert mgr._are_weights_present("en") is False
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader("en", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_missing_english_recognition_weights_raises_error(self, tmp_path, monkeypatch):
+        """Missing english_g2.pth raises AIModelUnavailableError when downloads are disabled."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        # Create detection weight only; recognition weight english_g2.pth is missing
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"dummy")
+        mgr._storage_dir = str(tmp_path)
+
+        assert mgr._are_weights_present("en") is False
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader("en", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_missing_hindi_recognition_weights_raises_error(self, tmp_path, monkeypatch):
+        """Missing devanagari.pth raises AIModelUnavailableError when downloads are disabled."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        # Detection present, recognition missing
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"dummy")
+        mgr._storage_dir = str(tmp_path)
+
+        assert mgr._are_weights_present("hi") is False
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader("hi", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_missing_kannada_recognition_weights_raises_error(self, tmp_path, monkeypatch):
+        """Missing kannada.pth raises AIModelUnavailableError when downloads are disabled."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        # Detection present, recognition missing
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"dummy")
+        mgr._storage_dir = str(tmp_path)
+
+        assert mgr._are_weights_present("kn") is False
+        with pytest.raises(AIModelUnavailableError) as exc_info:
+            with mgr.acquire_reader("kn", force_cpu=True):
+                pass
+        assert "not installed locally" in str(exc_info.value)
+
+    def test_downloads_disabled_prevents_easyocr_reader_construction(self, tmp_path, monkeypatch):
+        """When weights are missing and downloads are disabled, easyocr.Reader is NEVER constructed."""
+        from backend.ai.ocr.model_manager import ModelManager
+        from backend.ai.common.exceptions import AIModelUnavailableError
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        mgr._storage_dir = str(tmp_path / "nonexistent")
+
+        with patch("easyocr.Reader") as mock_reader_class:
+            with pytest.raises(AIModelUnavailableError):
+                with mgr.acquire_reader("en", force_cpu=True):
+                    pass
+            # Critical guarantee: reader constructor was never called, preventing downloads
+            mock_reader_class.assert_not_called()
+
+    def test_downloads_enabled_retains_intended_reader_construction(self, tmp_path, monkeypatch):
+        """When downloads are enabled, reader construction is attempted with download_enabled=True."""
+        from backend.ai.ocr.model_manager import ModelManager
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "true")
+        mgr = ModelManager(download_enabled=True)
+        mgr._storage_dir = str(tmp_path / "empty")
+
+        with patch("easyocr.Reader") as mock_reader_class:
+            mock_instance = MagicMock()
+            mock_reader_class.return_value = mock_instance
+            with mgr.acquire_reader("en", force_cpu=True) as r:
+                assert r == mock_instance
+
+            # Verify EasyOCR received download_enabled=True
+            mock_reader_class.assert_called_once()
+            call_kwargs = mock_reader_class.call_args[1]
+            assert call_kwargs["download_enabled"] is True
+
+    def test_existing_successful_model_initialization_intact(self, tmp_path, monkeypatch):
+        """When all required model weights exist locally, reader initializes normally."""
+        from backend.ai.ocr.model_manager import ModelManager
+        monkeypatch.setenv("ACTIONVANI_OCR_DOWNLOAD_ENABLED", "false")
+        mgr = ModelManager(download_enabled=False)
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "craft_mlt_25k.pth").write_bytes(b"dummy")
+        (model_dir / "english_g2.pth").write_bytes(b"dummy")
+        mgr._storage_dir = str(tmp_path)
+
+        with patch("easyocr.Reader") as mock_reader_class:
+            mock_instance = MagicMock()
+            mock_reader_class.return_value = mock_instance
+            with mgr.acquire_reader("en", force_cpu=True) as r:
+                assert r == mock_instance
+            mock_reader_class.assert_called_once()
+            call_kwargs = mock_reader_class.call_args[1]
+            assert call_kwargs["download_enabled"] is False
+
+
+# ==============================================================================
+# 8. Phase 2B – Conservative Low-Resolution Upscaling
+# ==============================================================================
+
+class TestConservativeUpscaling:
+    """
+    Tests for 2× Lanczos upscaling in image_preprocessing.load_and_preprocess_image.
+    """
+
+    def test_small_image_is_upscaled_2x(self, tmp_path):
+        """Image with min dimension < UPSCALE_MIN_DIMENSION_THRESHOLD is upscaled 2×."""
+        from backend.ai.ocr.image_preprocessing import UPSCALE_MIN_DIMENSION_THRESHOLD
+        # Create a small image well below threshold (100 × 80 px)
+        w, h = 100, 80
+        assert min(w, h) < UPSCALE_MIN_DIMENSION_THRESHOLD
+        img_path = str(tmp_path / "small.png")
+        Image.new("RGB", (w, h), color=(128, 128, 128)).save(img_path)
+        arr = load_and_preprocess_image(img_path)
+        # Expect 2× upscaling: (h*2, w*2, 3)
+        assert arr.shape == (h * 2, w * 2, 3)
+        assert arr.dtype == np.uint8
+
+    def test_large_image_is_not_upscaled(self, tmp_path):
+        """Image with min dimension ≥ UPSCALE_MIN_DIMENSION_THRESHOLD is NOT upscaled."""
+        from backend.ai.ocr.image_preprocessing import UPSCALE_MIN_DIMENSION_THRESHOLD
+        # Create an image at exactly the threshold
+        w, h = UPSCALE_MIN_DIMENSION_THRESHOLD + 50, UPSCALE_MIN_DIMENSION_THRESHOLD + 100
+        img_path = str(tmp_path / "large.png")
+        Image.new("RGB", (w, h), color=(200, 200, 200)).save(img_path)
+        arr = load_and_preprocess_image(img_path)
+        # Shape must be unchanged
+        assert arr.shape == (h, w, 3)
+
+    def test_rgba_image_composited_on_white_background(self, tmp_path):
+        """RGBA image with transparency is composited onto white before RGB conversion."""
+        img_path = str(tmp_path / "transparent.png")
+        # Create a 500×500 RGBA image with 50% transparent blue pixels
+        rgba_img = Image.new("RGBA", (500, 500), (0, 0, 255, 128))
+        rgba_img.save(img_path)
+        arr = load_and_preprocess_image(img_path)
+        assert arr.shape == (500, 500, 3)
+        assert arr.dtype == np.uint8
+        # Result should be a blended blue-white, not pure blue or pure black
+        # R channel should be > 0 (white contribution from background)
+        assert arr[0, 0, 0] > 0, "Red channel should be > 0 for a 50% transparent blue on white"
+        # B channel should also be > 0 (blue contribution from foreground)
+        assert arr[0, 0, 2] > 0, "Blue channel should be > 0"
+
+    def test_maximum_pixel_safety_after_upscaling(self, tmp_path):
+        """Upscaling is skipped if the upscaled image would exceed MAX_IMAGE_PIXELS."""
+        from backend.ai.ocr.image_preprocessing import (
+            MAX_IMAGE_PIXELS, UPSCALE_MIN_DIMENSION_THRESHOLD, UPSCALE_FACTOR,
+            _apply_conservative_upscaling,
+        )
+        from PIL import Image as PILImage
+        # Create a small image that would exceed MAX_IMAGE_PIXELS after 2× upscale
+        # We need w * h < threshold condition and (2w)*(2h) > MAX_IMAGE_PIXELS
+        # Use a large but sub-threshold image: e.g. 390 × 3250 → upscaled = 780 × 6500 = ~5M pixels
+        # Adjust to exceed MAX_IMAGE_PIXELS (25M) safely: 390 × 65000 would but that's huge
+        # Use patched MAX_IMAGE_PIXELS instead
+        from unittest.mock import patch
+        small_img = PILImage.new("RGB", (100, 50), color=(0, 0, 0))
+        with patch("backend.ai.ocr.image_preprocessing.MAX_IMAGE_PIXELS", 10000):
+            # 100*50 = 5000 < 10000, min_dim=50 < 400 → upscaling would give 200*100=20000 > 10000
+            result = _apply_conservative_upscaling(small_img)
+        # Should NOT be upscaled (would exceed the patched limit)
+        assert result.size == (100, 50), "Image should remain at original size when upscale would exceed pixel limit"
+
+    def test_exif_orientation_still_applied(self, tmp_path):
+        """EXIF orientation correction is applied before upscaling."""
+        img = Image.new("RGB", (100, 200), color=(255, 0, 0))
+        exif = img.getexif()
+        exif[0x0112] = 6  # Orientation: rotate 90 CW (transposed size becomes 200x100)
+        img_path = str(tmp_path / "exif_test.jpg")
+        img.save(img_path, exif=exif)
+
+        arr = load_and_preprocess_image(img_path)
+        # 100x200 with Orientation 6 transposed by ImageOps.exif_transpose becomes 200x100 (w=200, h=100)
+        # min_dim = 100 < 400, so upscaled 2x -> w=400, h=200
+        # numpy shape is (h, w, 3) -> (200, 400, 3)
+        assert arr.shape == (200, 400, 3)
+        assert arr.dtype == np.uint8
+
+
+# ==============================================================================
+# 9. Phase 2B – Multilingual Aadhaar Extraction & YOB
+# ==============================================================================
+
+class TestAadhaarAndYOBExtraction:
+    """
+    Tests for bilingual Aadhaar classification, contextual identity-number
+    extraction, and labelled Year-of-Birth extraction.
+    """
+
+    def test_normalize_year_of_birth_valid(self):
+        """Labelled YOB strings yield a plain year string."""
+        assert normalize_year_of_birth("Year of Birth: 1982") == "1982"
+        assert normalize_year_of_birth("1982") == "1982"
+        assert normalize_year_of_birth("जन्म वर्ष: 1990") == "1990"
+        assert normalize_year_of_birth("Birth Year 2001") == "2001"
+
+    def test_normalize_year_of_birth_rejects_invalid_years(self):
+        """Years outside 1900–2099 or no plausible year → None."""
+        assert normalize_year_of_birth("Year of Birth: 1850") is None
+        assert normalize_year_of_birth("Year of Birth: 2150") is None
+        assert normalize_year_of_birth("no year here") is None
+        assert normalize_year_of_birth("") is None
+
+    def test_normalize_year_of_birth_does_not_return_full_date(self):
+        """Result must be a 4-digit year string, never 'DD/MM/YYYY'."""
+        result = normalize_year_of_birth("Year of Birth: 1982")
+        assert result == "1982"
+        assert "/" not in (result or ""), "YOB must not be returned as a full date"
+
+    def test_aadhaar_classification_with_hindi_keywords(self):
+        """Document containing Hindi Aadhaar keywords is classified as AADHAAR."""
+        extractor = DocumentInformationExtractor()
+        text = "भारत सरकार\nआधार\nआम आदमी का अधिकार\n1982\n9876 5432 1110"
+        result = extractor.classify_document_type(text)
+        assert result == DocumentType.AADHAAR
+
+    def test_aadhaar_classification_with_english_keywords(self):
+        """Document containing English Aadhaar keywords is classified as AADHAAR."""
+        extractor = DocumentInformationExtractor()
+        text = "Government of India\nAadhaar\nUnique Identification Authority of India\n1980"
+        result = extractor.classify_document_type(text)
+        assert result == DocumentType.AADHAAR
+
+    def test_bare_12_digit_number_does_not_classify_as_aadhaar(self):
+        """A document with only a 12-digit number and no Aadhaar keywords → OTHER."""
+        extractor = DocumentInformationExtractor()
+        text = "Some document\n9876 5432 1110\nOther content"
+        result = extractor.classify_document_type(text)
+        # Must NOT be AADHAAR — no authoritative keyword present
+        assert result != DocumentType.AADHAAR
+
+    def test_id_number_extracted_with_explicit_label(self):
+        """Identity number is extracted only when an explicit label anchor is present."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "AADHAAR\n"
+            "Government of India\n"
+            "Aadhaar No: 9876 5432 1110\n"
+            "Date of Birth: 15/08/1982\n"
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        assert result.document_type == DocumentType.AADHAAR
+        assert "id_number" in result.extracted_fields
+        # Value must be masked (last 4 digits only)
+        assert result.extracted_fields["id_number"].value.endswith("1110")
+        # Must not expose full 12 digits
+        assert "9876" not in result.extracted_fields["id_number"].value
+
+    def test_id_number_not_extracted_without_label(self):
+        """A standalone 12-digit number without a label anchor is NOT extracted as id_number."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "AADHAAR\n"
+            "Government of India\n"
+            "9876 5432 1110\n"  # No label before the number
+            "1982\n"
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        # id_number must NOT be populated from a standalone number
+        assert "id_number" not in result.extracted_fields
+
+    def test_year_of_birth_extracted_with_explicit_label(self):
+        """YOB is extracted when preceded by an explicit English label."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "AADHAAR\n"
+            "Government of India\n"
+            "Year of Birth: 1982\n"
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        assert result.document_type == DocumentType.AADHAAR
+        assert "year_of_birth" in result.extracted_fields
+        assert result.extracted_fields["year_of_birth"].value == "1982"
+
+    def test_year_of_birth_extracted_with_hindi_label(self):
+        """YOB is extracted when preceded by a Hindi label."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "आधार\n"
+            "भारत सरकार\n"
+            "जन्म वर्ष: 1990\n"
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        assert result.document_type == DocumentType.AADHAAR
+        assert "year_of_birth" in result.extracted_fields
+        assert result.extracted_fields["year_of_birth"].value == "1990"
+
+    def test_unlabelled_4_digit_number_not_extracted_as_yob(self):
+        """Standalone 4-digit number without a YOB label is NOT extracted as year_of_birth."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "AADHAAR\n"
+            "Government of India\n"
+            "1982\n"  # No label
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        assert "year_of_birth" not in result.extracted_fields
+
+    def test_full_date_of_birth_still_extracted_normally(self):
+        """Full DD/MM/YYYY date_of_birth extraction is unaffected by YOB changes."""
+        extractor = DocumentInformationExtractor()
+        text = (
+            "AADHAAR\n"
+            "Government of India\n"
+            "Date of Birth: 15/08/1982\n"
+        )
+        result = extractor.extract(full_text=text, text_blocks=[])
+        assert "date_of_birth" in result.extracted_fields
+        assert result.extracted_fields["date_of_birth"].value == "15/08/1982"
+
+
+# ==============================================================================
+# 10. Phase 2B – Bilingual Fallback in Service
+# ==============================================================================
+
+class TestBilingualFallbackService:
+    """
+    Tests for the bilingual OCR fallback in service.extract_document_information.
+    Uses mocks — no real model weights are loaded.
+    """
+
+    @pytest.fixture
+    def dummy_image_file(self, tmp_path):
+        path = str(tmp_path / "sample_doc.png")
+        Image.new("RGB", (500, 400), color=(240, 240, 240)).save(path)
+        return path
+
+    def _make_extraction_result(self, doc_type, fields, avg_conf):
+        return ExtractionResult(
+            document_type=doc_type,
+            extracted_fields=fields,
+            unreadable_fields=[],
+            requires_user_review=False,
+            average_confidence=avg_conf,
+        )
+
+    def test_bilingual_fallback_triggered_when_english_returns_other(
+        self, dummy_image_file, monkeypatch
+    ):
+        """
+        When English OCR classifies doc as OTHER, and bilingual weights exist,
+        the bilingual result with a known doc type is selected.
+        """
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+
+        # English OCR → OTHER, low confidence
+        en_ocr = OCREngineResult(
+            raw_text="Govamnment 0' Indma\n9876 5432 1110",
+            text_blocks=[],
+            average_confidence=0.31,
+        )
+        # Bilingual OCR → AADHAAR
+        bi_ocr = OCREngineResult(
+            raw_text="आधार\nGovernment of India\n9876 5432 1110",
+            text_blocks=[],
+            average_confidence=0.40,
+        )
+
+        en_extraction = self._make_extraction_result(DocumentType.OTHER, {}, 0.31)
+        bi_extraction = self._make_extraction_result(
+            DocumentType.AADHAAR,
+            {"id_number": ExtractedField(field_name="id_number", value="XXXX XXXX 1110", confidence=0.40)},
+            0.40,
+        )
+
+        call_count = {"n": 0}
+
+        def fake_run_ocr(image, language_hint):
+            call_count["n"] += 1
+            if language_hint == "en" or call_count["n"] == 1:
+                return en_ocr
+            return bi_ocr
+
+        def fake_extract(full_text, text_blocks, **kw):
+            if "आधार" in full_text:
+                return bi_extraction
+            return en_extraction
+
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((400, 500, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", side_effect=fake_run_ocr), \
+             patch("backend.ai.ocr.service.document_extractor.extract", side_effect=fake_extract), \
+             patch("backend.ai.ocr.service.ocr_model_manager._are_weights_present", return_value=True):
+            result = extract_document_information(dummy_image_file)
+
+        # Bilingual should be selected: AADHAAR > OTHER
+        assert result["document_type"] == "aadhaar"
+        # Phase 1 review conditions still applied: no fields → review; has fields → check confidence
+        assert result["requires_user_review"] is True  # confidence < 0.50 → review
+
+    def test_no_bilingual_fallback_when_english_is_reliable(
+        self, dummy_image_file, monkeypatch
+    ):
+        """
+        When English OCR produces a known doc type with high confidence,
+        bilingual fallback is NOT attempted.
+        """
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+
+        en_ocr = OCREngineResult(
+            raw_text="Income Certificate\nApplicant Name: Ramesh",
+            text_blocks=[],
+            average_confidence=0.92,
+        )
+        en_extraction = self._make_extraction_result(
+            DocumentType.INCOME_CERTIFICATE,
+            {"full_name": ExtractedField(field_name="full_name", value="Ramesh", confidence=0.92)},
+            0.92,
+        )
+
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((400, 500, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=en_ocr) as mock_run, \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=en_extraction), \
+             patch("backend.ai.ocr.service.ocr_model_manager._are_weights_present", return_value=True):
+            result = extract_document_information(dummy_image_file)
+            # run_ocr should be called only ONCE (no bilingual pass)
+            assert mock_run.call_count == 1
+
+        assert result["document_type"] == "income_certificate"
+        assert result["requires_user_review"] is False
+        assert result["status"] == "success"
+
+    def test_no_bilingual_fallback_when_weights_absent(
+        self, dummy_image_file, monkeypatch
+    ):
+        """
+        When English OCR returns OTHER but bilingual weights are NOT available,
+        bilingual fallback is skipped and English result is returned.
+        """
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+
+        en_ocr = OCREngineResult(
+            raw_text="Unrecognised text",
+            text_blocks=[],
+            average_confidence=0.30,
+        )
+        en_extraction = self._make_extraction_result(DocumentType.OTHER, {}, 0.30)
+
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((400, 500, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", return_value=en_ocr) as mock_run, \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=en_extraction), \
+             patch("backend.ai.ocr.service.ocr_model_manager._are_weights_present", return_value=False):
+            result = extract_document_information(dummy_image_file)
+            # Only one run_ocr call (English only)
+            assert mock_run.call_count == 1
+
+        assert result["document_type"] == "other"
+        assert result["requires_user_review"] is True
+
+    def test_bilingual_fallback_failure_preserves_english_result(
+        self, dummy_image_file, monkeypatch
+    ):
+        """
+        When bilingual OCR raises an exception, the original English result is
+        preserved and the exception is NOT propagated to the caller.
+        """
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+
+        en_ocr = OCREngineResult(
+            raw_text="Govamnment 0' Indma",
+            text_blocks=[],
+            average_confidence=0.31,
+        )
+        en_extraction = self._make_extraction_result(DocumentType.OTHER, {}, 0.31)
+
+        call_n = {"n": 0}
+
+        def fake_run_ocr(image, language_hint):
+            call_n["n"] += 1
+            if call_n["n"] == 1:
+                return en_ocr
+            raise RuntimeError("Simulated bilingual reader crash")
+
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((400, 500, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", side_effect=fake_run_ocr), \
+             patch("backend.ai.ocr.service.document_extractor.extract", return_value=en_extraction), \
+             patch("backend.ai.ocr.service.ocr_model_manager._are_weights_present", return_value=True):
+            result = extract_document_information(dummy_image_file)
+
+        # Must return a valid result (not an exception)
+        assert result["status"] in ("partial", "success")
+        assert result["document_type"] == "other"
+        assert result["requires_user_review"] is True
+
+    def test_phase1_review_conditions_preserved_after_bilingual_fallback(
+        self, dummy_image_file, monkeypatch
+    ):
+        """
+        Phase 1 manual-review conditions (Conditions A–F) still apply to
+        whichever result (English or bilingual) is ultimately selected.
+        """
+        monkeypatch.setenv("ACTIONVANI_USE_MOCK_AI", "false")
+
+        # Bilingual result with AADHAAR type but zero fields → Condition E fires
+        bi_ocr = OCREngineResult(
+            raw_text="आधार\nGovernment of India",
+            text_blocks=[],
+            average_confidence=0.38,
+        )
+        en_ocr = OCREngineResult(
+            raw_text="Unreadable text",
+            text_blocks=[],
+            average_confidence=0.28,
+        )
+
+        en_extraction = self._make_extraction_result(DocumentType.OTHER, {}, 0.28)
+        bi_extraction = self._make_extraction_result(DocumentType.AADHAAR, {}, 0.38)
+
+        call_n = {"n": 0}
+
+        def fake_run_ocr(image, language_hint):
+            call_n["n"] += 1
+            return en_ocr if call_n["n"] == 1 else bi_ocr
+
+        def fake_extract(full_text, text_blocks, **kw):
+            if "आधार" in full_text:
+                return bi_extraction
+            return en_extraction
+
+        with patch("backend.ai.ocr.service.load_and_preprocess_image", return_value=np.zeros((400, 500, 3), dtype=np.uint8)), \
+             patch("backend.ai.ocr.service.run_ocr", side_effect=fake_run_ocr), \
+             patch("backend.ai.ocr.service.document_extractor.extract", side_effect=fake_extract), \
+             patch("backend.ai.ocr.service.ocr_model_manager._are_weights_present", return_value=True):
+            result = extract_document_information(dummy_image_file)
+
+        # Even though bilingual gives AADHAAR, zero fields → Condition E → review required
+        assert result["requires_user_review"] is True
+        assert result["status"] == "partial"
