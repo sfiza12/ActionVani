@@ -38,6 +38,7 @@ class ActionVaniHomeScreen extends StatefulWidget {
     this.onReceipts,
     this.onHelp,
     this.onLanguageChanged,
+    this.onApplicationJourney,
   });
 
   /// Set to false when connecting Member 2's service interfaces.
@@ -52,6 +53,7 @@ class ActionVaniHomeScreen extends StatefulWidget {
   final VoidCallback? onNewApplication;
   final VoidCallback? onReceipts;
   final VoidCallback? onHelp;
+  final VoidCallback? onApplicationJourney;
 
   final ValueChanged<String>? onLanguageChanged;
 
@@ -387,45 +389,111 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
                   ), // Close voice assistant Column
                 ), // Close voice assistant Container
 
-                const SizedBox(height: 22),
 
-                // Shortcut buttons
-                const SizedBox(height: 22),
+        const SizedBox(height: 22),
 
-                // Shortcut buttons
-                Row(
-                  children: [
-                    Expanded(
-                      child: _ShortcutTile(
-                        icon: Icons.note_add_outlined,
-                        label: 'New\nApplication',
-                        onTap:
-                            widget.onNewApplication ??
-                            () => _showDemoNotice('New Application'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ShortcutTile(
-                        icon: Icons.receipt_long_outlined,
-                        label: 'My\nReceipts',
-                        onTap:
-                            widget.onReceipts ??
-                            () => _showDemoNotice('My Receipts'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ShortcutTile(
-                        icon: Icons.help_outline_rounded,
-                        label: 'Help',
-                        onTap: widget.onHelp ?? () => _showDemoNotice('Help'),
-                      ),
-                    ),
-                  ],
+// Government service categories
+        _sectionTitle(
+          'Explore services',
+          Icons.grid_view_rounded,
+        ),
+
+        const SizedBox(height: 12),
+
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+          childAspectRatio: 1.45,
+          children: const [
+            _ServiceCategoryTile(
+              icon: Icons.school_outlined,
+              title: 'Education',
+              subtitle: 'Scholarships & student services',
+            ),
+            _ServiceCategoryTile(
+              icon: Icons.description_outlined,
+              title: 'Certificates',
+              subtitle: 'Income, caste & residence',
+            ),
+            _ServiceCategoryTile(
+              icon: Icons.volunteer_activism_outlined,
+              title: 'Social Welfare',
+              subtitle: 'Support & welfare services',
+            ),
+            _ServiceCategoryTile(
+              icon: Icons.work_outline_rounded,
+              title: 'Employment',
+              subtitle: 'Employment-related services',
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 22),
+
+// Shortcut buttons
+        Row(
+          children: [
+            Expanded(
+              child: _ShortcutTile(
+                icon: Icons.description_outlined,
+                label: 'New Application',
+                onTap: () {
+                  if (widget.onNewApplication != null) {
+                    widget.onNewApplication!();
+                  } else {
+                    _showDemoNotice('New Application');
+                  }
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _ShortcutTile(
+                icon: Icons.receipt_long_outlined,
+                label: 'Receipts',
+                onTap: () {
+                  if (widget.onReceipts != null) {
+                    widget.onReceipts!();
+                  } else {
+                    _showDemoNotice('Receipts');
+                  }
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _ShortcutTile(
+                icon: Icons.help_outline_rounded,
+                label: 'Help',
+                onTap: () {
+                  if (widget.onHelp != null) {
+                    widget.onHelp!();
+                  } else {
+                    _showDemoNotice('Help');
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+                const SizedBox(height: 12),
+
+                _ShortcutTile(
+                  icon: Icons.timeline_rounded,
+                  label: 'Application Journey',
+                  onTap: () {
+                    if (widget.onApplicationJourney != null) {
+                      widget.onApplicationJourney!();
+                    } else {
+                      _showDemoNotice('Application Journey');
+                    }
+                  },
                 ),
 
-                const SizedBox(height: 28),
+        const SizedBox(height: 28),
 
                 // Conversation section
                 _sectionTitle('Conversation', Icons.forum_outlined),
@@ -483,8 +551,6 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
                   ),
 
                 const SizedBox(height: 20),
-
-                // Captured information section
 
                 // Captured information section
                 _sectionTitle(
@@ -591,6 +657,71 @@ class _ShortcutTile extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                   height: 1.2,
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ServiceCategoryTile extends StatelessWidget {
+  const _ServiceCategoryTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('$title category will open when navigation is connected.'),
+            ),
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFD8DEE3)),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 24, color: const Color(0xFF34495E)),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Color(0xFF1F2A37),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  color: Color(0xFF5F6B7A),
+                  fontSize: 11,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),

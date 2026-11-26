@@ -1,6 +1,6 @@
 
 import 'package:flutter/material.dart';
-import 'ui/screens/main_navigation_screen.dart';
+import 'ui/screens/auth_screen.dart';
 
 void main() {
   runApp(const ActionVaniApp());
@@ -20,7 +20,7 @@ class ActionVaniApp extends StatelessWidget {
           seedColor: const Color(0xFF66869A),
         ),
       ),
-      home: const MainNavigationScreen(),
+      home: const LoginScreen(),
     );
   }
 }

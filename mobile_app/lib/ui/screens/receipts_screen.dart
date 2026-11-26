@@ -12,8 +12,7 @@ class Receipt {
   });
 }
 
-// Temporary demo data.
-// Replace this with receipt data from Member 2 later.
+// Temporary sample data — not real submissions.
 const List<Receipt> demoReceipts = [
   Receipt(
     applicationName: 'Scholarship Application',
@@ -41,10 +40,14 @@ class ReceiptsScreen extends StatelessWidget {
   static const Color dustyBlue = Color(0xFF66869A);
   static const Color background = Color(0xFFEFF2F2);
   static const Color secondaryText = Color(0xFF5F6B7A);
+  static const Color border = Color(0xFFD8DEE3);
 
   void _showMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -64,33 +67,69 @@ class ReceiptsScreen extends StatelessWidget {
       body: receipts.isEmpty
           ? _buildEmptyState()
           : ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                const Text(
-                  'Your application receipts',
-                  style: TextStyle(
-                    color: navy,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'View and access your submitted application '
-                  'acknowledgements here.',
-                  style: TextStyle(
-                    color: secondaryText,
-                    fontSize: 14,
-                    height: 1.5,
-                  ),
-                ),
-                const SizedBox(height: 22),
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'Your application receipts',
+            style: TextStyle(
+              color: navy,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Access acknowledgement details for your applications.',
+            style: TextStyle(
+              color: secondaryText,
+              fontSize: 14,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 18),
 
-                ...receipts.map(
-                  (receipt) => _buildReceiptCard(context, receipt),
+          // Demo disclaimer
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF4DF),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: const Color(0xFFFFE0A3),
+              ),
+            ),
+            child: const Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  color: Color(0xFF9A6700),
+                  size: 20,
+                ),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Demo mode: These are sample receipts. '
+                        'Real application receipts will appear '
+                        'when submission is connected.',
+                    style: TextStyle(
+                      color: Color(0xFF795400),
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                  ),
                 ),
               ],
             ),
+          ),
+
+          const SizedBox(height: 20),
+
+          ...receipts.map(
+                (receipt) => _buildReceiptCard(context, receipt),
+          ),
+        ],
+      ),
     );
   }
 
@@ -100,28 +139,29 @@ class ReceiptsScreen extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFD8DEE3)),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Receipt header
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: background,
-                  borderRadius: BorderRadius.circular(12),
+                  color: const Color(0xFFE4EDF1),
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: const Icon(
-                  Icons.picture_as_pdf_outlined,
+                  Icons.receipt_long_rounded,
                   color: dustyBlue,
-                  size: 27,
+                  size: 26,
                 ),
               ),
-              const SizedBox(width: 13),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -136,14 +176,6 @@ class ReceiptsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 7),
                     Text(
-                      'Ref: ${receipt.referenceNumber}',
-                      style: const TextStyle(
-                        color: secondaryText,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
                       receipt.submissionDate,
                       style: const TextStyle(
                         color: secondaryText,
@@ -153,13 +185,71 @@ class ReceiptsScreen extends StatelessWidget {
                   ],
                 ),
               ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF4DF),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Text(
+                  'DEMO',
+                  style: TextStyle(
+                    color: Color(0xFF9A6700),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
             ],
           ),
 
           const SizedBox(height: 18),
-          const Divider(color: Color(0xFFD8DEE3)),
-          const SizedBox(height: 8),
 
+          // Reference number
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'REFERENCE NUMBER',
+                  style: TextStyle(
+                    color: secondaryText,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  receipt.referenceNumber,
+                  style: const TextStyle(
+                    color: navy,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          const Divider(color: border),
+
+          const SizedBox(height: 10),
+
+          // Action buttons
           Row(
             children: [
               Expanded(
@@ -167,33 +257,53 @@ class ReceiptsScreen extends StatelessWidget {
                   onPressed: () {
                     _showMessage(
                       context,
-                      'PDF opening will be connected later.',
+                      'PDF viewing is not connected in demo mode.',
                     );
                   },
-                  icon: const Icon(Icons.open_in_new, size: 17),
-                  label: const Text('Open PDF'),
+                  icon: const Icon(Icons.visibility_outlined, size: 17),
+                  label: const Text('View'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: navy,
+                    side: const BorderSide(color: border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Share receipt',
-                onPressed: () {
-                  _showMessage(
-                    context,
-                    'Receipt sharing will be connected later.',
-                  );
-                },
-                icon: const Icon(Icons.share_outlined, color: dustyBlue),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    _showMessage(
+                      context,
+                      'Receipt sharing is not connected in demo mode.',
+                    );
+                  },
+                  icon: const Icon(Icons.share_outlined, size: 17),
+                  label: const Text('Share'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: navy,
+                    side: const BorderSide(color: border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
               ),
-              IconButton(
-                tooltip: 'Print receipt',
-                onPressed: () {
-                  _showMessage(
-                    context,
-                    'Receipt printing will be connected later.',
-                  );
-                },
-                icon: const Icon(Icons.print_outlined, color: dustyBlue),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    _showMessage(
+                      context,
+                      'Printing is not connected in demo mode.',
+                    );
+                  },
+                  icon: const Icon(Icons.print_outlined, size: 17),
+                  label: const Text('Print'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: navy,
+                    side: const BorderSide(color: border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
               ),
             ],
           ),
@@ -209,22 +319,56 @@ class ReceiptsScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.receipt_long_outlined, size: 70, color: dustyBlue),
-            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE4EDF1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.receipt_long_outlined,
+                size: 55,
+                color: dustyBlue,
+              ),
+            ),
+            const SizedBox(height: 20),
             const Text(
               'No receipts yet',
               style: TextStyle(
                 color: navy,
-                fontSize: 20,
+                fontSize: 21,
                 fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             const Text(
-              'Your application acknowledgement '
-              'receipts will appear here after submission.',
+              'Your application acknowledgement receipts '
+                  'will appear here after submission.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: secondaryText, fontSize: 14, height: 1.5),
+              style: TextStyle(
+                color: secondaryText,
+                fontSize: 14,
+                height: 1.6,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF4DF),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Text(
+                'Submission feature not connected',
+                style: TextStyle(
+                  color: Color(0xFF795400),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ],
         ),

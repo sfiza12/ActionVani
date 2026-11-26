@@ -1,6 +1,6 @@
 
 import 'package:flutter/material.dart';
-
+import '../state/application_draft.dart';
 class ApplicationReviewScreen extends StatefulWidget {
   const ApplicationReviewScreen({super.key});
 
@@ -16,13 +16,9 @@ class _ApplicationReviewScreenState
   static const Color background = Color(0xFFEFF2F2);
   static const Color secondaryText = Color(0xFF5F6B7A);
 
-  final Map<String, String> applicationDetails = {
-    'Applicant Name': 'Demo User',
-    'District': 'Bengaluru Urban',
-    'State': 'Karnataka',
-    'Application Type': 'Income Certificate',
-    'Purpose': 'Education',
-  };
+  final ApplicationDraft draft = ApplicationDraft.instance;
+
+  Map<String, String> get applicationDetails => draft.details;
 
   void _showMessage(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -84,7 +80,7 @@ class _ApplicationReviewScreenState
 
     if (updatedValue != null && mounted) {
       setState(() {
-        applicationDetails[label] = updatedValue;
+        draft.updateDetail(label, updatedValue);
       });
 
       _showMessage('$label updated successfully.');
