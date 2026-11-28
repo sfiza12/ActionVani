@@ -137,6 +137,55 @@ def test_stale_revision_cannot_overwrite_newer_session_data():
     asyncio.run(scenario())
 
 
+def test_duplicate_draft_patch_is_idempotent():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(application_draft={"name": "Fiza"})
+
+        repeated = await store.update_session(
+            session.session_id,
+            SessionUpdate(application_draft_patch={"name": "Fiza"}),
+            expected_revision=0,
+        )
+
+        assert repeated.application_draft == {"name": "Fiza"}
+        assert repeated.revision == 0
+        assert repeated.draft_revision == 0
+
+    asyncio.run(scenario())
+
+
+def test_repeated_changed_drafts_return_latest_revisions():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(application_draft={"name": "Fiza"})
+
+        second = await store.update_session(
+            session.session_id,
+            SessionUpdate(application_draft_patch={"dob": "2006-03-15"}),
+            expected_revision=0,
+        )
+        assert second.revision == 1
+        assert second.draft_revision == 1
+
+        third = await store.update_session(
+            session.session_id,
+            SessionUpdate(application_draft_patch={"gender": "female"}),
+            expected_revision=second.revision,
+        )
+        assert third.revision == 2
+        assert third.draft_revision == 2
+
+        with pytest.raises(SessionConflictError):
+            await store.update_session(
+                session.session_id,
+                SessionUpdate(application_draft_patch={"agreement": True}),
+                expected_revision=second.revision,
+            )
+
+    asyncio.run(scenario())
+
+
 def test_deletion_removes_session_and_is_idempotent():
     async def scenario():
         store = InMemorySessionStore()
@@ -168,6 +217,28 @@ def test_expiry_uses_injected_clock_and_cleanup_removes_idle_sessions():
         assert await store.get_session(expires_by_read.session_id) is None
         assert await store.cleanup_expired() == 1
         assert await store.get_session(expires_by_cleanup.session_id) is None
+
+    asyncio.run(scenario())
+
+
+def test_session_ids_snapshot_isolated_and_active_only():
+    async def scenario():
+        clock = FakeClock()
+        store = InMemorySessionStore(
+            idle_timeout=timedelta(minutes=5),
+            clock=clock,
+        )
+        first = await store.create_session()
+        second = await store.create_session()
+
+        assert await store.session_ids() == {
+            first.session_id,
+            second.session_id,
+        }
+
+        clock.advance(timedelta(minutes=6))
+        await store.cleanup_expired()
+        assert await store.session_ids() == set()
 
     asyncio.run(scenario())
 

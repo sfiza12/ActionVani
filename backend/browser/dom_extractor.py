@@ -82,6 +82,21 @@ class DOMExtractor:
                             .map((node) => cleanText(node.textContent))
                             .filter(Boolean);
                     }
+                    if (!labels.length && element.getAttribute("aria-describedby")) {
+                        labels = element.getAttribute("aria-describedby")
+                            .split(/\\s+/)
+                            .map((id) => document.getElementById(id))
+                            .filter(Boolean)
+                            .map((node) => cleanText(node.textContent))
+                            .filter(Boolean);
+                    }
+                    if (!labels.length && element.closest("fieldset")) {
+                        const legend = element.closest("fieldset").querySelector(":scope > legend");
+                        if (legend) labels = [cleanText(legend.textContent)];
+                    }
+                    if (!labels.length && element.getAttribute("title")) {
+                        labels = [cleanText(element.getAttribute("title"))];
+                    }
 
                     const options = tag === "select"
                         ? Array.from(element.options).map((option) => ({
@@ -98,6 +113,9 @@ class DOMExtractor:
                         tag: tag,
                         label: labels.length ? labels.join(" ") : null,
                         placeholder: element.getAttribute("placeholder"),
+                        option_value: tag === "input" && inputType === "radio"
+                            ? element.value
+                            : null,
                         required: Boolean(element.required),
                         disabled: Boolean(element.disabled),
                         read_only: Boolean(element.readOnly),

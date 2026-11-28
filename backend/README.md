@@ -1,148 +1,140 @@
 # ActionVani Backend
 
-Member 3's Python backend foundation for ActionVani (IndicAgent). The current code includes FastAPI health endpoints, a minimal WebSocket envelope-validation/echo prototype, and a reusable Playwright browser workflow. This repository is still under development and is not production-ready.
+Member 3's Python backend foundation for ActionVani (IndicAgent). The backend provides a FastAPI application, stateful WebSocket session orchestration, isolated Playwright browser automation, DOM metadata extraction, form filling, HTML validation, and an AI adapter connecting Member 4's reasoning schemas.
 
-## Current structure
+---
+
+## Architecture Overview
 
 ```text
 backend/
 ├── app/
-│   ├── __init__.py             Python package marker
-│   ├── main.py                  FastAPI HTTP app and router registration
-│   ├── models.py                HTTP response models
-│   ├── session_protocol.py      Proposed WebSocket envelope validation
-│   ├── session_manager.py       Stateless connection validation and echo
-│   └── websocket.py             /ws/session route
+│   ├── main.py                  # FastAPI HTTP application and router registration
+│   ├── models.py                # HTTP response models (/health)
+│   ├── session_models.py        # Pydantic models for session state and updates
+│   ├── session_protocol.py      # Strict 4-key JSON envelope validation (SessionEnvelope)
+│   ├── session_store.py         # InMemorySessionStore with atomic confirmation locking
+│   ├── session_manager.py       # WebSocket connection lifecycle and routing delegate
+│   ├── websocket.py             # WS /ws/session route
+│   ├── workflow_orchestrator.py # ThreadPoolExecutor-isolated Playwright pipeline
+│   └── workflow_router.py       # Event router connecting WebSocket to Orchestrator & AI
 ├── browser/
-│   ├── __init__.py              Browser automation package exports
-│   ├── browser_manager.py       Chromium lifecycle, isolated contexts, page creation
-│   ├── navigation.py            URL navigation, redirect checks, structured results
-│   ├── security.py              URL scheme/domain policy and URL sanitization
-│   ├── dom_extractor.py         Safe form-control metadata extraction
-│   ├── form_filler.py           Supported field filling and verification
-│   └── validator.py             Required/native validity and requested-value checks
-├── tests/
+│   ├── browser_manager.py       # Chromium lifecycle, isolated contexts, page creation
+│   ├── navigation.py            # NavigationManager with URL validation and redirect checks
+│   ├── security.py              # SecurityPolicy (allowlists, file:// gating, URL sanitization)
+│   ├── dom_extractor.py         # Value-free DOM extractor for inputs, selects, and textareas
+│   ├── form_filler.py           # Field filling and verification for supported controls
+│   ├── validator.py             # FormValidator checking native and required validity
+│   └── ai_adapter.py            # DOMAIAdapter bridging DOM metadata to AI reasoning
+├── ai/                          # Member 4 AI processing schemas, mocks, and unit tests
+│   ├── common/                  # Schemas (FormMappingResponse, SelectOption, FormFieldCandidate)
+│   ├── reasoning/               # process_form_fields deterministic reasoning mock
+│   ├── speech/                  # transcribe_audio mock
+│   ├── intent/                  # classify_intent mock
+│   └── ocr/                     # extract_document_information mock
+├── tests/                       # Backend test suite (pytest)
 │   ├── test_health.py
 │   ├── test_browser.py
 │   ├── test_form_automation.py
-│   └── test_websocket.py        Offline WebSocket contract tests
-├── test_form.html                Offline browser test fixture
-├── requirements.txt
+│   ├── test_websocket.py
+│   ├── test_session_store.py
+│   ├── test_ai_adapter.py
+│   └── test_workflow.py
+├── test_form.html               # Offline browser test fixture (student registration form)
+├── demo_workflow.py             # Standalone 8-step end-to-end demonstration script
+├── requirements.txt             # Pinned Python dependencies
 └── README.md
 ```
 
-The HTTP API exposes `GET /` and `GET /health`. The WebSocket prototype is at `/ws/session`; it does not manage persistent sessions or invoke browser automation or AI. Browser automation remains a separate Python module and is not wired to a service endpoint or mobile session workflow.
+---
 
-## Setup and tests
+## Setup and Installation
 
 From the repository's `backend/` directory in PowerShell:
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m playwright install chromium
-.\.venv\Scripts\python.exe -m pytest tests/ -v
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+playwright install chromium
 ```
 
-The tests use the local HTML fixture and local HTTP servers; they do not navigate to external government sites. Playwright's Chromium binary must be installed before running the browser tests. The project pins FastAPI, Pydantic, Playwright, pytest, and httpx in `requirements.txt`.
+---
 
-Start the current FastAPI foundation from `backend/` with:
+## Running Tests
+
+Run the full backend and AI test suite (222 tests):
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m pytest tests/ ai/tests/ -v
 ```
 
-The root endpoint is `http://localhost:8000/`, health check is `http://localhost:8000/health`, and the generated API docs are at `http://localhost:8000/docs`.
+---
 
-## WebSocket prototype
+## Starting the Backend Server
 
-`app.websocket` registers `WS /ws/session`. `SessionManager.handle_connection(websocket)` accepts JSON text messages, validates each message with `SessionEnvelope`, and echoes valid envelopes to the same connection. It keeps no session registry or message history and does not call an AI adapter or browser module. Client disconnects end the handler. Malformed JSON, invalid envelopes, and non-text frames close the connection with WebSocket code `1008` and a static reason.
+Start the FastAPI HTTP and WebSocket server on `http://127.0.0.1:8000`:
 
-The prototype validates this required envelope shape:
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+- **Root API:** `http://127.0.0.1:8000/`
+- **Health Check:** `http://127.0.0.1:8000/health`
+- **Interactive OpenAPI Docs:** `http://127.0.0.1:8000/docs`
+- **WebSocket Endpoint:** `ws://127.0.0.1:8000/ws/session`
+
+---
+
+## Running the End-to-End Demonstration
+
+To run the complete 8-step automated demonstration showing live form navigation, DOM extraction, AI reasoning, form filling, browser validation, and single-use confirmation submission:
+
+```powershell
+# Headed mode (visible browser window):
+.\.venv\Scripts\python.exe demo_workflow.py
+
+# Headless mode (no browser window):
+.\.venv\Scripts\python.exe demo_workflow.py --headless
+```
+
+---
+
+## WebSocket Protocol Specification
+
+The WebSocket endpoint enforces the strict 4-key JSON envelope:
 
 ```json
 {
-  "event": "example.event",
+  "event": "event.name",
   "session_id": "session-123",
-  "request_id": "request-456",
-  "data": {"message": "example"}
+  "request_id": "req-456",
+  "data": {}
 }
 ```
 
-All four keys are required; extra keys are rejected. `event`, `session_id`, and `request_id` must be nonblank strings. `data` may be any JSON value. The event string is passed through as an opaque value: event names and their directions are proposed and still require agreement with Member 2 and the team. The example event name above is illustrative, not a confirmed contract. Session ownership/lifecycle, request correlation, invalid-message policy, authentication, origin checks, and message size/rate limits also need team and security review before client integration or deployment. Do not send credentials or sensitive citizen data through this echo prototype; it is not an authenticated or hardened data channel.
+### Supported Events:
 
-The endpoint is intentionally independent of AI interfaces. `SessionManager` is a connection boundary that can be extended after Member 4 confirms the adapter contract; this implementation does not define that interface. It does not stream audio, perform form-state synchronization, map voice commands to actions, or submit portal forms.
+1. **`session.start`** (Client -> Server):
+   - Requests session initialization. Returns `session.ready` with active `session_id`.
+2. **`user.text.submit`** (Client -> Server):
+   - Merges citizen data into `application_draft` and increments `draft_revision`.
+3. **`form.navigate`** (Client -> Server):
+   - Navigates Playwright to the portal URL (defaults to `test_form.html`).
+4. **`form.extract`** (Client -> Server):
+   - Extracts all input, select, and textarea fields from the DOM without reading values.
+5. **`form.fill`** (Client -> Server):
+   - Invokes Member 4 AI reasoning (`process_form_fields`), maps fields, fills form, validates controls, and issues a pending `confirmation_id`.
+6. **`user.confirm`** (Client -> Server):
+   - Atomically verifies and consumes the confirmation token, then clicks submit. Replay attempts are rejected.
 
-## Browser modules
+---
 
-### Browser lifecycle: `BrowserManager`
+## Security & Safety Invariants
 
-`BrowserManager(headless=True, slow_mo=0, default_timeout_ms=30000)` owns the Playwright and Chromium lifecycle. Its public methods are `start()`, `new_context(**kwargs)`, `new_page(context=None)`, and `close()`. It can also be used as a context manager, which starts the browser on entry and closes its pages, contexts, and browser on exit. `is_running` reports whether the browser is active.
-
-### Navigation and URL security: `NavigationManager` and `SecurityPolicy`
-
-`NavigationManager(security_policy=None, default_timeout_ms=30000).navigate(page, url, timeout_ms=None, wait_until="domcontentloaded")` validates the target before navigation, inspects redirected requests, and returns a `NavigationResult` with success, URL, status, title, redirect, or sanitized error information.
-
-`SecurityPolicy(allowed_domains=None, allow_file_scheme=False)` provides `validate_url(url)`, `is_domain_allowed(hostname)`, `add_allowed_domain(domain)`, and `remove_allowed_domain(domain)`. It also provides `sanitize_url(url)` and `sanitize_text(text)` for masking known sensitive URL parameters and credentials. Its defaults allow localhost addresses and `gov.in`/`nic.in` domains. `file://` is disabled unless explicitly enabled for local fixtures.
-
-The allowlist and redirect checks limit navigation destinations; they do not prove that a portal is authentic, safe, or compliant with its own rules. Use a deliberately configured allowlist for the deployment environment. URL sanitization covers known URL patterns; it is not a substitute for careful handling of citizen data throughout an application.
-
-### Form metadata: `DOMExtractor`
-
-Create it with a Playwright page and call `DOMExtractor(page).extract_fields()`. It returns structured metadata for supported native `input`, `select`, and `textarea` controls: ID, name, type, associated label when available, placeholder, required/disabled/read-only flags, selector, and dropdown options. Select metadata also identifies multi-selects and disabled options. Hidden inputs and button-like input types are omitted. Current control values are not returned.
-
-### Filling: `FormFiller`
-
-Call `FormFiller(page).fill_fields(fields, values)`, where `fields` comes from `DOMExtractor` and `values` is keyed by a field's name, ID, or label. It supports text inputs, date inputs, textareas, single-select dropdowns, and checkboxes (checkbox values must be booleans). Dropdown choices can be matched by option value or visible label. Each result includes a status and a verification flag, without echoing the requested or actual field value.
-
-Disabled and read-only fields are reported without being changed. Unsupported controls include password, file, radio, other input types, and multi-select dropdowns. A disabled dropdown choice receives a distinct `disabled_option` status. The filler never clicks a submit button.
-
-### Validation: `FormValidator`
-
-Call `FormValidator(page).validate(fields, requested_values=None)`. The structured result includes per-field inspection status, required-field status, native HTML validity, browser validation messages, and requested-value match status when applicable. Required radio-button groups can be validated as groups. Radio-button filling and requested-option matching are not currently supported.
-
-Native HTML validation only checks browser-level constraints such as `required`, type, and declared limits. It does not verify government-specific business rules or establish that an application is complete or eligible.
-
-## Example workflow
-
-```python
-from browser import (
-    BrowserManager,
-    DOMExtractor,
-    FormFiller,
-    FormValidator,
-    NavigationManager,
-)
-
-approved_url = "https://your-approved-portal.gov.in/application"
-requested_values = {
-    "name": "Asha Rao",
-    "dob": "2002-04-23",
-    "gender": "female",
-    "agreement": True,
-}
-
-with BrowserManager(headless=True) as manager:
-    page = manager.new_page()
-    navigation = NavigationManager()
-    nav_result = navigation.navigate(page, approved_url)
-
-    if nav_result.success:
-        fields = DOMExtractor(page).extract_fields()
-        fill_result = FormFiller(page).fill_fields(fields, requested_values)
-        validation_result = FormValidator(page).validate(fields, requested_values)
-        # Present the proposed application details and wait for explicit user
-        # confirmation before any final submission workflow.
-```
-
-For local fixture testing only, create `SecurityPolicy(allow_file_scheme=True)` and pass it to `NavigationManager`. Do not enable `file://` for normal portal navigation.
-
-## Security and current limitations
-
-- Do not log or unnecessarily persist passwords, Aadhaar, PAN, OTPs, or other citizen data. The form modules avoid returning live field values in extracted metadata and result messages, but callers still handle the supplied values and must protect them.
-- Do not bypass CAPTCHA or OTP checks. CAPTCHA/OTP handling is not implemented.
-- Do not automatically submit an application. A final submission must require explicit user confirmation in the integrating application; the current `FormFiller` has no submit action.
-- The WebSocket endpoint currently has no authentication, origin policy, persistent session lifecycle, message-size/rate limits, or transport-to-AI adapter. It echoes a valid envelope's data to the originating connection; use only nonsensitive sample data until the protocol and security controls are agreed and implemented.
-- Form support is limited to the controls listed above. Custom widgets and unsupported native control types require further implementation.
-- Browser validity does not guarantee portal-specific business-rule compliance.
-- This milestone is not a production deployment package. Authentication, session orchestration, data-retention policy, monitoring, and operational hardening require separate design and review.
+1. **No Sensitive Data Leaks:** Passwords, OTPs, and Aadhaar numbers are never logged or stored in plain session records.
+2. **Value-Free DOM Extraction:** `DOMExtractor` extracts control definitions and options; it deliberately never reads or returns live values entered into webpage fields.
+3. **Explicit Confirmation Required:** Applications can never be submitted without an active, unconsumed confirmation token issued by the backend.
+4. **Single-Use Confirmation Tokens:** `consume_pending_confirmation` verifies and clears tokens atomically under a lock. Replaying a used token fails immediately.
+5. **Human-Controlled Security Challenges:** CAPTCHA and OTP solving are deliberately kept under human user control.
+6. **Domain Allowlisting:** `SecurityPolicy` limits Playwright navigation to approved government domains and local test fixtures.

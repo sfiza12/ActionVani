@@ -163,11 +163,18 @@ class InMemorySessionStore:
                     "A pending confirmation is required for this status."
                 )
 
+            workflow_changed = (
+                updates.workflow_step is not None
+                and updates.workflow_step != old_state.workflow_step
+            )
+            status_changed = status != old_state.status or pending != old_state.pending_confirmation
+            state_changed = draft_changed or workflow_changed or status_changed
+
             changes: dict[str, Any] = {
                 "application_draft": new_draft,
                 "status": status,
                 "pending_confirmation": pending,
-                "revision": old_state.revision + 1,
+                "revision": old_state.revision + int(state_changed),
                 "draft_revision": old_state.draft_revision + int(draft_changed),
                 "last_activity_at": now,
                 "expires_at": now + self._idle_timeout,
@@ -217,6 +224,65 @@ class InMemorySessionStore:
             )
             return self._copy_state(entry.state)
 
+    async def consume_pending_confirmation(
+        self,
+        session_id: str,
+        *,
+        confirmation_id: str,
+        expected_draft_revision: int | None = None,
+    ) -> SessionState:
+        """Atomically verify and consume a one-time confirmation token.
+
+        Requirements:
+        - Session must have status AWAITING_CONFIRMATION.
+        - ``confirmation_id`` must match the stored token exactly.
+        - If ``expected_draft_revision`` is supplied it must match
+          ``pending_confirmation.draft_revision``.
+        On success the token is cleared and the session returns to ACTIVE.
+        Raises SessionNotFoundError or SessionConflictError on any failure.
+        """
+        entry = await self._find_entry(session_id)
+        if entry is None:
+            raise SessionNotFoundError("Session was not found or has expired.")
+
+        async with entry.lock:
+            if not await self._is_current_entry(session_id, entry):
+                raise SessionNotFoundError("Session was not found or has expired.")
+
+            now = self._now()
+            if entry.state.expires_at <= now:
+                await self._remove_entry(session_id, entry)
+                raise SessionNotFoundError("Session was not found or has expired.")
+
+            if entry.state.status != SessionStatus.AWAITING_CONFIRMATION:
+                raise SessionConflictError(
+                    "Session is not awaiting confirmation."
+                )
+
+            pending = entry.state.pending_confirmation
+            if pending is None or pending.confirmation_id != confirmation_id:
+                raise SessionConflictError(
+                    "Invalid or missing confirmation token."
+                )
+
+            if (
+                expected_draft_revision is not None
+                and pending.draft_revision != expected_draft_revision
+            ):
+                raise SessionConflictError(
+                    "Confirmation token is bound to a different draft revision."
+                )
+
+            entry.state = self._replace_state(
+                entry.state,
+                status=SessionStatus.ACTIVE,
+                pending_confirmation=None,
+                revision=entry.state.revision + 1,
+                last_activity_at=now,
+                expires_at=now + self._idle_timeout,
+            )
+            return self._copy_state(entry.state)
+
     async def delete_session(self, session_id: str) -> bool:
         """Delete a session and its private lock; return False if not present."""
         entry = await self._find_entry(session_id)
@@ -240,6 +306,11 @@ class InMemorySessionStore:
                 if entry.state.expires_at <= now:
                     removed += int(await self._remove_entry(session_id, entry))
         return removed
+
+    async def session_ids(self) -> set[str]:
+        """Return a snapshot of active session IDs for resource cleanup."""
+        async with self._sessions_lock:
+            return set(self._sessions)
 
     async def _find_entry(self, session_id: str) -> _SessionEntry | None:
         async with self._sessions_lock:

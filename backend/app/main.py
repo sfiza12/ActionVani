@@ -13,9 +13,39 @@ Browser automation remains a reusable module and is not connected to the
 WebSocket. AI and speech interfaces remain future work.
 """
 
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI
 from app.models import HealthResponse, InfoResponse
 from app.websocket import router as websocket_router
+from app.workflow_orchestrator import (
+    close_all_orchestrators,
+    close_inactive_orchestrators,
+)
+from app.websocket import session_manager
+
+
+async def _cleanup_idle_resources(store: Any) -> None:
+    """Periodically remove expired sessions and their browser resources."""
+    while True:
+        await asyncio.sleep(60)
+        await store.cleanup_expired()
+        active_ids = await store.session_ids()
+        await close_inactive_orchestrators(active_ids)
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    store = session_manager.session_store
+    cleanup_task = asyncio.create_task(_cleanup_idle_resources(store))
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        await asyncio.gather(cleanup_task, return_exceptions=True)
+        await close_all_orchestrators()
 
 # ---------------------------------------------------------------------------
 # App initialisation
@@ -31,6 +61,7 @@ app = FastAPI(
         "browser automation to help citizens complete government portal applications."
     ),
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.include_router(websocket_router)

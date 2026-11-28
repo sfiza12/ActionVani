@@ -134,6 +134,28 @@ def test_required_validation_handles_radio_groups(page):
     assert result["required_valid"] is True
 
 
+def test_radio_values_can_be_selected_by_value_or_label(page):
+    page.evaluate(
+        """() => {
+            const form = document.querySelector('#registrationForm');
+            form.insertAdjacentHTML('beforeend',
+                '<label for="radioHome">Home Delivery</label>' +
+                '<input id="radioHome" type="radio" name="delivery" value="home">' +
+                '<label for="radioPickup">Store Pickup</label>' +
+                '<input id="radioPickup" type="radio" name="delivery" value="pickup">');
+        }"""
+    )
+    fields = DOMExtractor(page).extract_fields()
+
+    by_value = FormFiller(page).fill_fields(fields, {"radioPickup": "pickup"})
+    assert by_value["success"] is True
+    assert page.locator("#radioPickup").is_checked()
+
+    by_label = FormFiller(page).fill_fields(fields, {"radioHome": "Home Delivery"})
+    assert by_label["success"] is True
+    assert page.locator("#radioHome").is_checked()
+
+
 def test_validator_marks_required_field_with_missing_selector_uninspected(page):
     fields = DOMExtractor(page).extract_fields()
     name_field = next(field for field in fields if field["name"] == "name")

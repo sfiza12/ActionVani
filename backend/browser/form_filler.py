@@ -108,6 +108,31 @@ class FormFiller:
                     else:
                         locator.uncheck()
                     verified = locator.is_checked() is value
+                elif field_type == "radio":
+                    if isinstance(value, bool):
+                        if not value:
+                            verified = not locator.is_checked()
+                            results.append({
+                                **base,
+                                "status": "filled" if verified else "verification_failed",
+                                "verified": verified,
+                                "message": None if verified else "The radio option did not match the requested value.",
+                            })
+                            continue
+                    else:
+                        wanted = str(value).strip().casefold()
+                        option_value = str(field.get("option_value", "")).strip().casefold()
+                        label = str(field.get("label", "")).strip().casefold()
+                        if wanted not in {option_value, label}:
+                            results.append({**base, "status": "unsupported_option", "verified": False,
+                                            "message": "No radio option matches the requested value."})
+                            continue
+                    if field.get("disabled"):
+                        results.append({**base, "status": "disabled_option", "verified": False,
+                                        "message": "Disabled radio options cannot be selected."})
+                        continue
+                    locator.check()
+                    verified = locator.is_checked()
                 elif field_type in {"text", "date"} or tag == "textarea":
                     text_value = str(value)
                     locator.fill(text_value)
