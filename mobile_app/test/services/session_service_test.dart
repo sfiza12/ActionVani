@@ -97,11 +97,28 @@ void main() {
       expect(sessionService.isConnected, isTrue);
     });
 
-    test('Starting an already connected session reuses its ID', () async {
+    test('Sends session.start after connecting', () async {
+      final sessionId = await sessionService.startSession();
+
+      expect(fakeClient.sentMessages, hasLength(1));
+
+      final message = fakeClient.sentMessages.first;
+
+      expect(message.event, 'session.start');
+      expect(message.sessionId, sessionId);
+      expect(message.requestId, isNotEmpty);
+      expect(message.data, isEmpty);
+    });
+
+    test('Starting an already connected session reuses its ID',
+        () async {
       final firstSession = await sessionService.startSession();
       final secondSession = await sessionService.startSession();
 
       expect(secondSession, firstSession);
+
+      // Do not send another session.start for the same connection.
+      expect(fakeClient.sentMessages, hasLength(1));
     });
 
     test('Generates unique request IDs', () async {
@@ -120,7 +137,7 @@ void main() {
       expect(firstRequestId, isNot(equals(secondRequestId)));
     });
 
-    test('Sends the correct message through WebSocket client', () async {
+    test('Subsequent events reuse the session ID', () async {
       final sessionId = await sessionService.startSession();
 
       sessionService.sendEvent(
@@ -128,9 +145,9 @@ void main() {
         data: {'message': 'Hello ActionVani'},
       );
 
-      expect(fakeClient.sentMessages, hasLength(1));
+      expect(fakeClient.sentMessages, hasLength(2));
 
-      final sentMessage = fakeClient.sentMessages.first;
+      final sentMessage = fakeClient.sentMessages.last;
 
       expect(sentMessage.event, 'test.connection');
       expect(sentMessage.sessionId, sessionId);
@@ -157,24 +174,20 @@ void main() {
       expect(sessionService.isConnected, isFalse);
     });
 
-    test('Resets request counter when session ends', () async {
-      await sessionService.startSession();
-
-      final firstRequestId = sessionService.sendEvent(
-        event: 'test.event',
-        data: {},
-      );
+    test('Starting again creates a new session', () async {
+      final firstSession = await sessionService.startSession();
 
       await sessionService.endSession();
-      await sessionService.startSession();
 
-      final secondRequestId = sessionService.sendEvent(
-        event: 'test.event',
-        data: {},
+      final secondSession = await sessionService.startSession();
+
+      expect(secondSession, isNot(firstSession));
+      expect(fakeClient.sentMessages, hasLength(2));
+      expect(fakeClient.sentMessages.last.event, 'session.start');
+      expect(
+        fakeClient.sentMessages.last.sessionId,
+        secondSession,
       );
-
-      expect(firstRequestId, isNot(secondRequestId));
-      expect(secondRequestId, contains('request_1_'));
     });
 
     test('Cannot start a session after disposal', () async {

@@ -1,5 +1,11 @@
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+
+import '../../services/session/session_service.dart';
+import '../../services/websocket/websocket_client.dart';
+
 import 'application_review_screen.dart';
 import 'home_screen.dart';
 import 'receipts_screen.dart';
@@ -17,6 +23,9 @@ class _MainNavigationScreenState
     extends State<MainNavigationScreen> {
   int _selectedIndex = 0;
 
+  late final WebSocketClient _webSocketClient;
+  late final SessionService _sessionService;
+
   late final List<Widget> _screens = [
     ActionVaniHomeScreen(
       demoMode: true,
@@ -30,7 +39,7 @@ class _MainNavigationScreenState
           context,
           MaterialPageRoute(
             builder: (context) =>
-            const ApplicationReviewScreen(),
+                const ApplicationReviewScreen(),
           ),
         );
       },
@@ -40,6 +49,43 @@ class _MainNavigationScreenState
     ),
     const ApplicationStatusScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+
+    _webSocketClient = WebSocketClient(
+      serverUrl: 'ws://10.0.2.2:8000/ws/session',
+    );
+
+    _sessionService = SessionService(
+      webSocketClient: _webSocketClient,
+    );
+
+    _startBackendSession();
+  }
+
+  Future<void> _startBackendSession() async {
+    try {
+      final sessionId =
+          await _sessionService.startSession();
+
+      debugPrint(
+        'ActionVani WebSocket connected successfully.',
+      );
+      debugPrint('Session ID: $sessionId');
+    } catch (error) {
+      debugPrint(
+        'ActionVani WebSocket connection failed: $error',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sessionService.dispose());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

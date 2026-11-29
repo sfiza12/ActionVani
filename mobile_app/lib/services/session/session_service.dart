@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:math';
 
@@ -6,8 +7,8 @@ import '../websocket/websocket_message.dart';
 
 class SessionService {
   SessionService({
-  required this._webSocketClient,
-});
+    required this._webSocketClient,
+  }); 
 
   final WebSocketClient _webSocketClient;
   final Random _random = Random.secure();
@@ -33,27 +34,57 @@ class SessionService {
     return '${prefix}_${timestamp}_$randomPart';
   }
 
-  /// Creates a local session and connects to the backend.
+  String _generateRequestId() {
+    _requestCounter++;
+
+    return 'request_${_requestCounter}_${_random.nextInt(1 << 32)}';
+  }
+
+  /// Starts a new backend session using the client-generated session ID.
   Future<String> startSession() async {
     if (_disposed) {
       throw StateError('SessionService has been disposed.');
     }
 
+    // Reuse the current session if it is already connected.
     if (isConnected && _sessionId != null) {
       return _sessionId!;
     }
 
-    _sessionId ??= _generateId('session');
+    // A new connection must start a new session.
+    _sessionId = _generateId('session');
+    _requestCounter = 0;
 
-    await _webSocketClient.connect();
+    try {
+      await _webSocketClient.connect();
 
-    return _sessionId!;
+      if (!isConnected) {
+        throw StateError(
+          'WebSocket connection was not established.',
+        );
+      }
+
+      final startMessage = WebSocketMessage(
+        event: 'session.start',
+        sessionId: _sessionId!,
+        requestId: _generateRequestId(),
+        data: <String, dynamic>{},
+      );
+
+      _webSocketClient.sendMessage(startMessage);
+
+      return _sessionId!;
+    } catch (_) {
+      _sessionId = null;
+      _requestCounter = 0;
+
+      await _webSocketClient.disconnect();
+
+      rethrow;
+    }
   }
 
-  /// Sends an event using the existing backend envelope.
-  ///
-  /// Event names and data structures must be agreed
-  /// with the backend team before production integration.
+  /// Sends a generic event using the active session ID.
   String sendEvent({
     required String event,
     required dynamic data,
@@ -66,10 +97,7 @@ class SessionService {
       throw StateError('No active connected session.');
     }
 
-    _requestCounter++;
-
-    final requestId =
-        'request_${_requestCounter}_${_random.nextInt(1 << 32)}';
+    final requestId = _generateRequestId();
 
     final message = WebSocketMessage(
       event: event,
@@ -83,7 +111,7 @@ class SessionService {
     return requestId;
   }
 
-  /// Ends the local session and closes the connection.
+  /// Ends the current session and disconnects.
   Future<void> endSession() async {
     _sessionId = null;
     _requestCounter = 0;
@@ -91,7 +119,7 @@ class SessionService {
     await _webSocketClient.disconnect();
   }
 
-  /// Releases the service and its WebSocket resources.
+  /// Releases the service and WebSocket resources.
   Future<void> dispose() async {
     if (_disposed) return;
 
