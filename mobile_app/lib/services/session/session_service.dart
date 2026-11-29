@@ -2,15 +2,19 @@
 import 'dart:async';
 import 'dart:math';
 
+import '../../database/session_dao.dart';
 import '../websocket/websocket_client.dart';
 import '../websocket/websocket_message.dart';
 
 class SessionService {
   SessionService({
-    required this._webSocketClient,
-  }); 
+    required this.webSocketClient,
+    this.sessionDao,
+  });
 
-  final WebSocketClient _webSocketClient;
+  final WebSocketClient webSocketClient;
+  final SessionDao? sessionDao;
+
   final Random _random = Random.secure();
 
   String? _sessionId;
@@ -19,13 +23,13 @@ class SessionService {
 
   String? get sessionId => _sessionId;
 
-  bool get isConnected => _webSocketClient.isConnected;
+  bool get isConnected => webSocketClient.isConnected;
 
   Stream<WebSocketMessage> get messages =>
-      _webSocketClient.messages;
+      webSocketClient.messages;
 
   Stream<WebSocketConnectionState> get connectionStates =>
-      _webSocketClient.connectionStates;
+      webSocketClient.connectionStates;
 
   String _generateId(String prefix) {
     final timestamp = DateTime.now().microsecondsSinceEpoch;
@@ -40,23 +44,28 @@ class SessionService {
     return 'request_${_requestCounter}_${_random.nextInt(1 << 32)}';
   }
 
-  /// Starts a new backend session using the client-generated session ID.
+  /// Connects to the backend and starts a new session.
+  /// If a DAO is provided, the session is also persisted locally.
   Future<String> startSession() async {
     if (_disposed) {
       throw StateError('SessionService has been disposed.');
     }
 
-    // Reuse the current session if it is already connected.
+    // Reuse the current session if already connected.
     if (isConnected && _sessionId != null) {
       return _sessionId!;
     }
 
-    // A new connection must start a new session.
     _sessionId = _generateId('session');
     _requestCounter = 0;
 
+    final currentSessionId = _sessionId!;
+    final dao = sessionDao;
+
+    var recordCreated = false;
+
     try {
-      await _webSocketClient.connect();
+      await webSocketClient.connect();
 
       if (!isConnected) {
         throw StateError(
@@ -64,21 +73,56 @@ class SessionService {
         );
       }
 
+      // Save the session locally before sending the start event.
+      if (dao != null) {
+        await dao.insertSession(
+          currentSessionId,
+          status: 'starting',
+        );
+
+        recordCreated = true;
+      }
+
+      // Send the backend-approved session.start envelope.
       final startMessage = WebSocketMessage(
         event: 'session.start',
-        sessionId: _sessionId!,
+        sessionId: currentSessionId,
         requestId: _generateRequestId(),
         data: <String, dynamic>{},
       );
 
-      _webSocketClient.sendMessage(startMessage);
+      webSocketClient.sendMessage(startMessage);
 
-      return _sessionId!;
+      // Mark the session active after sending the start event.
+      if (dao != null) {
+        await dao.updateSessionStatus(
+          currentSessionId,
+          'active',
+        );
+      }
+
+      return currentSessionId;
     } catch (_) {
+      // Mark the local record as failed if it was created.
+      if (recordCreated && dao != null) {
+        try {
+          await dao.updateSessionStatus(
+            currentSessionId,
+            'failed',
+          );
+        } catch (_) {
+          // Preserve the original startup error.
+        }
+      }
+
       _sessionId = null;
       _requestCounter = 0;
 
-      await _webSocketClient.disconnect();
+      try {
+        await webSocketClient.disconnect();
+      } catch (_) {
+        // Preserve the original startup error.
+      }
 
       rethrow;
     }
@@ -106,26 +150,61 @@ class SessionService {
       data: data,
     );
 
-    _webSocketClient.sendMessage(message);
+    webSocketClient.sendMessage(message);
 
     return requestId;
   }
 
-  /// Ends the current session and disconnects.
+  /// Marks the local session as completed and disconnects.
   Future<void> endSession() async {
+    final currentSessionId = _sessionId;
+    final dao = sessionDao;
+
+    Object? persistenceError;
+    StackTrace? persistenceStackTrace;
+
+    // Update the local database before disconnecting.
+    try {
+      if (currentSessionId != null && dao != null) {
+        await dao.updateSessionStatus(
+          currentSessionId,
+          'completed',
+        );
+      }
+    } catch (error, stackTrace) {
+      persistenceError = error;
+      persistenceStackTrace = stackTrace;
+    }
+
     _sessionId = null;
     _requestCounter = 0;
 
-    await _webSocketClient.disconnect();
+    // Always attempt to disconnect, even if persistence fails.
+    try {
+      await webSocketClient.disconnect();
+    } catch (error, stackTrace) {
+      if (persistenceError == null) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    }
+
+    if (persistenceError != null) {
+      Error.throwWithStackTrace(
+        persistenceError,
+        persistenceStackTrace!,
+      );
+    }
   }
 
   /// Releases the service and WebSocket resources.
   Future<void> dispose() async {
     if (_disposed) return;
 
-    await endSession();
-    await _webSocketClient.dispose();
-
-    _disposed = true;
+    try {
+      await endSession();
+    } finally {
+      await webSocketClient.dispose();
+      _disposed = true;
+    }
   }
 }
