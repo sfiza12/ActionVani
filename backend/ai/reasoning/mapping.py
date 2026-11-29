@@ -28,7 +28,7 @@ Safety Guarantees:
 
 from enum import Enum
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from backend.ai.common.schemas import (
     AIResponseStatus,
@@ -36,6 +36,7 @@ from backend.ai.common.schemas import (
     FormFieldCandidate,
     FormFieldMapping,
     FormMappingResponse,
+    SelectOption,
 )
 from backend.ai.reasoning.identity import (
     ResolvedFieldIdentity,
@@ -408,17 +409,20 @@ def validate_date_value(value: Any) -> Tuple[bool, Optional[str], Any]:
 
 def validate_select_value(
     value: Any,
-    options: Optional[List[str]],
+    options: Optional[Sequence[Any]],
 ) -> Tuple[bool, Optional[str], Any]:
     """
     Validate a value against actual select/dropdown options from the DOM.
 
     Rules:
       - Only accept values matching actual supplied options.
+      - Return the option's HTML 'value' attribute (never the label) when a match is found.
+      - Match against option value, label, or trimmed/case-insensitive variants.
+      - Never select a disabled option; if only disabled options match, fail validation.
+      - If multiple distinct enabled options match, mark ambiguous.
       - Never invent dropdown options.
-      - If multiple options match (case-insensitive), mark ambiguous.
 
-    Returns (is_valid, reason, matched_option_text).
+    Returns (is_valid, reason, matched_option_value).
     """
     if options is None or len(options) == 0:
         return (
@@ -434,23 +438,57 @@ def validate_select_value(
     if not str_val:
         return False, "Select value is empty", None
 
-    # Exact match
-    for opt in options:
-        if opt == str_val:
-            return True, None, opt
+    val_clean = str_val.lower()
 
-    # Case-insensitive match
-    ci_matches = [opt for opt in options if opt.strip().lower() == str_val.lower()]
-    if len(ci_matches) == 1:
-        return True, None, ci_matches[0]
-    if len(ci_matches) > 1:
+    # Normalize options into SelectOption instances for consistent attribute access
+    normalized_options: List[SelectOption] = []
+    for opt in options:
+        if isinstance(opt, SelectOption):
+            normalized_options.append(opt)
+        elif isinstance(opt, dict):
+            val = str(opt.get("value", "")) if opt.get("value") is not None else ""
+            lbl_raw = opt.get("label")
+            lbl = str(lbl_raw) if lbl_raw is not None else val
+            dis = bool(opt.get("disabled", False))
+            normalized_options.append(SelectOption(value=val, label=lbl, disabled=dis))
+        elif isinstance(opt, str):
+            normalized_options.append(SelectOption(value=opt, label=opt, disabled=False))
+        else:
+            normalized_options.append(SelectOption(value=str(opt), label=str(opt), disabled=False))
+
+    matching_enabled: List[SelectOption] = []
+    matching_disabled: List[SelectOption] = []
+
+    for opt in normalized_options:
+        opt_val_clean = opt.value.strip().lower()
+        opt_lbl_clean = opt.label.strip().lower()
+        if val_clean == opt_val_clean or val_clean == opt_lbl_clean:
+            if opt.disabled:
+                matching_disabled.append(opt)
+            else:
+                matching_enabled.append(opt)
+
+    if len(matching_enabled) == 1:
+        return True, None, matching_enabled[0].value
+
+    if len(matching_enabled) > 1:
+        distinct_matches = {(opt.value, opt.label) for opt in matching_enabled}
+        if len(distinct_matches) > 1:
+            return (
+                False,
+                f"Ambiguous select: multiple enabled options match '{str_val}'",
+                None,
+            )
+        return True, None, matching_enabled[0].value
+
+    if len(matching_disabled) > 0:
         return (
             False,
-            "Ambiguous select: multiple options match the value case-insensitively",
+            f"Matched dropdown option for '{str_val}' is disabled in the DOM",
             None,
         )
 
-    return False, "Value does not match any supplied option", None
+    return False, f"Value '{str_val}' does not match any supplied option", None
 
 
 def validate_checkbox_value(
@@ -537,7 +575,7 @@ def validate_textarea_value(
 def validate_value(
     value: Any,
     field_type: str,
-    options: Optional[List[str]],
+    options: Optional[Sequence[Any]],
     semantic_identity: SemanticIdentity,
     resolved: ResolvedFieldIdentity,
     user_information: Dict[str, Any],

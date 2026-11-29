@@ -375,6 +375,38 @@ class FieldMappingStatus(str, Enum):
     MANUAL_HANDLING = "manual_handling"
 
 
+class SelectOption(BaseModel):
+    """
+    Structured option metadata for select dropdown or radio fields.
+
+    Matches Member 3's Playwright DOMExtractor output:
+      {"value": "female", "label": "Female", "disabled": False}
+    """
+
+    value: str = Field(
+        description="HTML option value attribute (e.g. 'female', 'male').",
+    )
+    label: str = Field(
+        description="Visible label text of the option (e.g. 'Female', 'Male').",
+    )
+    disabled: bool = Field(
+        default=False,
+        strict=True,
+        description="Whether the option is disabled in the DOM.",
+    )
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "value": "female",
+                "label": "Female",
+                "disabled": False,
+            }
+        },
+    )
+
+
 class FormFieldCandidate(BaseModel):
     """
     Represents an existing input field extracted by Member 3's Playwright DOM extractor.
@@ -410,7 +442,7 @@ class FormFieldCandidate(BaseModel):
         default=False,
         description="Whether this field is mandatory for form submission.",
     )
-    options: Optional[List[str]] = Field(
+    options: Optional[List[SelectOption]] = Field(
         default=None,
         description="Available choice options if the field is a select dropdown or radio group.",
     )
@@ -418,6 +450,36 @@ class FormFieldCandidate(BaseModel):
         default=None,
         description="Current value in the DOM if already populated.",
     )
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def normalize_options(cls, v: Any) -> Optional[List[Any]]:
+        """
+        Normalize options input for backwards compatibility.
+
+        Supports:
+          - None -> None
+          - List[str] -> converted to SelectOption dicts with value=item, label=item, disabled=False
+          - List[dict] -> validated as SelectOption
+          - List[SelectOption] -> preserved as-is
+        """
+        if v is None:
+            return None
+        if not isinstance(v, (list, tuple)):
+            return v
+        normalized = []
+        for item in v:
+            if isinstance(item, str):
+                normalized.append({
+                    "value": item,
+                    "label": item,
+                    "disabled": False,
+                })
+            elif isinstance(item, dict):
+                normalized.append(item)
+            else:
+                normalized.append(item)
+        return normalized
 
     @property
     def target_identifier(self) -> Optional[str]:

@@ -11,6 +11,7 @@ Test Organisation:
 """
 
 import pytest
+from pydantic import ValidationError
 
 from backend.ai.common.schemas import (
     AIResponseStatus,
@@ -18,6 +19,7 @@ from backend.ai.common.schemas import (
     FormFieldCandidate,
     FormFieldMapping,
     FormMappingResponse,
+    SelectOption,
 )
 from backend.ai.reasoning.identity import SemanticIdentity
 from backend.ai.reasoning.mapping import (
@@ -895,3 +897,306 @@ class TestDeterministicMapping:
         result = map_resolved_fields(candidates, {"annual_income": "500000"})
         assert len(result.suggested_mappings) == 1
         assert result.suggested_mappings[0].value == "500000"
+
+
+# ==============================================================================
+# 5. Structured Dropdown Options Tests (Member 3 ↔ Member 4 Contract)
+# ==============================================================================
+
+class TestStructuredDropdownOptions:
+    """
+    Tests for structured dropdown option support:
+    - SelectOption schema validation and backwards-compatibility
+    - Option HTML value vs label matching
+    - Disabled option exclusion
+    - Ambiguity detection across multiple enabled matches
+    - Integration through map_resolved_fields() and process_form_fields()
+    """
+
+    def test_schema_select_option_instantiation(self):
+        opt = SelectOption(value="female", label="Female", disabled=False)
+        assert opt.value == "female"
+        assert opt.label == "Female"
+        assert opt.disabled is False
+
+        # Default disabled is False
+        opt_default = SelectOption(value="male", label="Male")
+        assert opt_default.disabled is False
+
+    def test_form_field_candidate_normalizes_legacy_string_options(self):
+        candidate = _make_candidate(
+            name="gender",
+            type="select",
+            options=["Male", "Female", "Other"],
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 3
+        assert all(isinstance(opt, SelectOption) for opt in candidate.options)
+        assert candidate.options[0].value == "Male"
+        assert candidate.options[0].label == "Male"
+        assert candidate.options[0].disabled is False
+
+    def test_form_field_candidate_normalizes_dict_options(self):
+        candidate = _make_candidate(
+            name="gender",
+            type="select",
+            options=[
+                {"value": "female", "label": "Female", "disabled": False},
+                {"value": "male", "label": "Male", "disabled": True},
+            ],
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 2
+        assert candidate.options[0].value == "female"
+        assert candidate.options[0].label == "Female"
+        assert candidate.options[0].disabled is False
+        assert candidate.options[1].value == "male"
+        assert candidate.options[1].label == "Male"
+        assert candidate.options[1].disabled is True
+
+    # --- Strict Schema Validation & Regression Tests (Cases 1-10) ---
+
+    def test_schema_valid_option_disabled_false(self):
+        """Case 1: Structured option with disabled=False."""
+        candidate = _make_candidate(
+            options=[{"value": "female", "label": "Female", "disabled": False}]
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 1
+        assert candidate.options[0].value == "female"
+        assert candidate.options[0].label == "Female"
+        assert candidate.options[0].disabled is False
+
+    def test_schema_valid_option_disabled_true(self):
+        """Case 2: Structured option with disabled=True."""
+        candidate = _make_candidate(
+            options=[{"value": "female", "label": "Female", "disabled": True}]
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 1
+        assert candidate.options[0].value == "female"
+        assert candidate.options[0].label == "Female"
+        assert candidate.options[0].disabled is True
+
+    def test_schema_valid_option_disabled_omitted_defaults_to_false(self):
+        """Case 3: Structured option with the disabled key omitted; default must be False."""
+        candidate = _make_candidate(
+            options=[{"value": "female", "label": "Female"}]
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 1
+        assert candidate.options[0].value == "female"
+        assert candidate.options[0].label == "Female"
+        assert candidate.options[0].disabled is False
+
+    def test_schema_valid_legacy_list_str_compatibility(self):
+        """Case 4: Legacy List[str] compatibility."""
+        candidate = _make_candidate(
+            options=["female", "male"]
+        )
+        assert candidate.options is not None
+        assert len(candidate.options) == 2
+        assert candidate.options[0].value == "female"
+        assert candidate.options[0].label == "female"
+        assert candidate.options[0].disabled is False
+        assert candidate.options[1].value == "male"
+        assert candidate.options[1].label == "male"
+        assert candidate.options[1].disabled is False
+
+    def test_schema_valid_existing_select_option_instances(self):
+        """Case 5: Existing SelectOption instances preserved."""
+        opt1 = SelectOption(value="female", label="Female", disabled=False)
+        opt2 = SelectOption(value="male", label="Male", disabled=True)
+        candidate = _make_candidate(options=[opt1, opt2])
+        assert candidate.options is not None
+        assert len(candidate.options) == 2
+        assert candidate.options[0] == opt1
+        assert candidate.options[1] == opt2
+
+    def test_schema_invalid_disabled_string_false_rejected(self):
+        """Case 6: {'value': 'female', 'label': 'Female', 'disabled': 'false'} must be rejected."""
+        with pytest.raises(ValidationError):
+            _make_candidate(
+                options=[{"value": "female", "label": "Female", "disabled": "false"}]
+            )
+
+    def test_schema_invalid_disabled_string_zero_rejected(self):
+        """Case 7: {'value': 'female', 'label': 'Female', 'disabled': '0'} must be rejected."""
+        with pytest.raises(ValidationError):
+            _make_candidate(
+                options=[{"value": "female", "label": "Female", "disabled": "0"}]
+            )
+
+    def test_schema_invalid_value_none_rejected(self):
+        """Case 8: {'value': None, 'label': 'Female', 'disabled': False} must be rejected."""
+        with pytest.raises(ValidationError):
+            _make_candidate(
+                options=[{"value": None, "label": "Female", "disabled": False}]
+            )
+
+    def test_schema_invalid_missing_value_rejected(self):
+        """Case 9: {'label': 'Female', 'disabled': False} must be rejected because value is missing."""
+        with pytest.raises(ValidationError):
+            _make_candidate(
+                options=[{"label": "Female", "disabled": False}]
+            )
+
+    def test_schema_invalid_missing_label_rejected(self):
+        """Case 10: {'value': 'female', 'disabled': False} must be rejected because label is missing."""
+        with pytest.raises(ValidationError):
+            _make_candidate(
+                options=[{"value": "female", "disabled": False}]
+            )
+
+    def test_matching_by_label_returns_html_value(self):
+        options = [
+            {"value": "female", "label": "Female", "disabled": False},
+            {"value": "male", "label": "Male", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("Female", options)
+        assert ok is True
+        assert val == "female"  # MUST return HTML option value, not label!
+
+    def test_matching_by_html_value_returns_html_value(self):
+        options = [
+            {"value": "female", "label": "Female", "disabled": False},
+            {"value": "male", "label": "Male", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("female", options)
+        assert ok is True
+        assert val == "female"
+
+    def test_case_insensitive_and_trimmed_matching(self):
+        options = [
+            {"value": "ka", "label": "Karnataka", "disabled": False},
+            {"value": "mh", "label": "Maharashtra", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("   KARNATAKA   ", options)
+        assert ok is True
+        assert val == "ka"
+
+        ok_val, _, val_res = validate_select_value("  KA  ", options)
+        assert ok_val is True
+        assert val_res == "ka"
+
+    def test_disabled_option_never_selected(self):
+        options = [
+            {"value": "female", "label": "Female", "disabled": True},
+        ]
+        ok, reason, val = validate_select_value("Female", options)
+        assert ok is False
+        assert val is None
+        assert "disabled" in reason.lower()
+
+    def test_user_data_matching_only_disabled_option_fails_validation(self):
+        candidate = _make_candidate(
+            id="gender",
+            name="gender",
+            label="Gender",
+            type="select",
+            selector="#gender",
+            options=[
+                {"value": "female", "label": "Female", "disabled": True},
+                {"value": "male", "label": "Male", "disabled": False},
+            ],
+        )
+        result = map_resolved_fields([candidate], {"gender": "Female"})
+        assert len(result.suggested_mappings) == 0
+        missing = _find_mapping(result, "gender")
+        assert missing.status == FieldMappingStatus.MISSING
+        assert missing.value is None
+
+    def test_enabled_option_selected_when_duplicate_label_has_disabled_variant(self):
+        options = [
+            {"value": "f_legacy", "label": "Female", "disabled": True},
+            {"value": "f_active", "label": "Female", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("Female", options)
+        assert ok is True
+        assert val == "f_active"
+
+    def test_ambiguous_options_multiple_enabled_matches(self):
+        options = [
+            {"value": "gen_1", "label": "General", "disabled": False},
+            {"value": "gen_2", "label": "General", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("General", options)
+        assert ok is False
+        assert val is None
+        assert "ambiguous" in reason.lower()
+
+        # In map_resolved_fields, routes to AMBIGUOUS status
+        candidate = _make_candidate(
+            id="category",
+            name="category",
+            label="Category",
+            type="select",
+            selector="#category",
+            options=options,
+        )
+        result = map_resolved_fields([candidate], {"category": "General"})
+        assert len(result.suggested_mappings) == 0
+        ambig = _find_mapping(result, "category")
+        assert ambig.status == FieldMappingStatus.AMBIGUOUS
+        assert ambig.clarification_prompt is not None
+
+    def test_ambiguous_value_matches_one_label_matches_another(self):
+        options = [
+            {"value": "opt1", "label": "Yes", "disabled": False},
+            {"value": "Yes", "label": "Affirmative", "disabled": False},
+        ]
+        ok, reason, val = validate_select_value("Yes", options)
+        assert ok is False
+        assert "ambiguous" in reason.lower()
+
+    def test_legacy_list_of_strings_validated_and_mapped(self):
+        candidate = _make_candidate(
+            id="gender",
+            name="gender",
+            label="Gender",
+            type="select",
+            selector="#gender",
+            options=["Male", "Female", "Other"],
+        )
+        result = map_resolved_fields([candidate], {"gender": "Female"})
+        assert len(result.suggested_mappings) == 1
+        assert result.suggested_mappings[0].value == "Female"
+
+    def test_missing_or_empty_options_rejected(self):
+        ok1, reason1, val1 = validate_select_value("Female", None)
+        assert ok1 is False
+        assert val1 is None
+
+        ok2, reason2, val2 = validate_select_value("Female", [])
+        assert ok2 is False
+        assert val2 is None
+
+        ok3, reason3, val3 = validate_select_value("", [{"value": "f", "label": "Female"}])
+        assert ok3 is False
+
+    def test_integration_process_form_fields_with_structured_options(self):
+        from backend.ai.reasoning.process import process_form_fields
+
+        dom_fields = [
+            {
+                "name": "gender",
+                "id": "gender",
+                "type": "select",
+                "label": "Gender",
+                "selector": "#gender",
+                "options": [
+                    {"value": "female", "label": "Female", "disabled": False},
+                    {"value": "male", "label": "Male", "disabled": False},
+                ],
+            }
+        ]
+        user_info = {"gender": "Female"}
+
+        resp = process_form_fields(dom_fields, user_info)
+        assert resp["status"] == "success"
+        assert len(resp["suggested_mappings"]) == 1
+        mapping = resp["suggested_mappings"][0]
+        assert mapping["target_field"] == "gender"
+        assert mapping["field_id"] == "gender"
+        assert mapping["value"] == "female"  # exact HTML option value!
+        assert mapping["status"] == "suggested"
