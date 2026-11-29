@@ -1,4 +1,4 @@
-
+import '../../config/app_config.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -55,7 +55,7 @@ class _MainNavigationScreenState
     super.initState();
 
     _webSocketClient = WebSocketClient(
-      serverUrl: 'ws://10.0.2.2:8000/ws/session',
+      serverUrl: AppConfig.websocketUrl,
     );
 
     _sessionService = SessionService(
