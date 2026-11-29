@@ -10,16 +10,38 @@ class SessionService {
   SessionService({
     required this.webSocketClient,
     this.sessionDao,
-  });
+    List<Duration>? reconnectDelays,
+  }) : _reconnectDelays = reconnectDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 4),
+              Duration(seconds: 8),
+              Duration(seconds: 16),
+              Duration(seconds: 30),
+            ] {
+    _connectionSubscription =
+        webSocketClient.connectionStates.listen(
+      _handleConnectionState,
+    );
+  }
 
   final WebSocketClient webSocketClient;
   final SessionDao? sessionDao;
+  final List<Duration> _reconnectDelays;
 
   final Random _random = Random.secure();
 
+  late final StreamSubscription<WebSocketConnectionState>
+      _connectionSubscription;
+
   String? _sessionId;
   int _requestCounter = 0;
+  int _reconnectGeneration = 0;
+
   bool _disposed = false;
+  bool _isEnding = false;
+  bool _hadActiveConnection = false;
+  bool _reconnectInProgress = false;
 
   String? get sessionId => _sessionId;
 
@@ -30,6 +52,29 @@ class SessionService {
 
   Stream<WebSocketConnectionState> get connectionStates =>
       webSocketClient.connectionStates;
+
+  void _handleConnectionState(
+    WebSocketConnectionState state,
+  ) {
+    if (state == WebSocketConnectionState.connected) {
+      return;
+    }
+
+    if (state != WebSocketConnectionState.disconnected &&
+        state != WebSocketConnectionState.error) {
+      return;
+    }
+
+    if (_disposed ||
+        _isEnding ||
+        !_hadActiveConnection ||
+        _sessionId == null ||
+        _reconnectInProgress) {
+      return;
+    }
+
+    unawaited(_recoverConnection());
+  }
 
   String _generateId(String prefix) {
     final timestamp = DateTime.now().microsecondsSinceEpoch;
@@ -45,13 +90,11 @@ class SessionService {
   }
 
   /// Connects to the backend and starts a new session.
-  /// If a DAO is provided, the session is also persisted locally.
   Future<String> startSession() async {
     if (_disposed) {
       throw StateError('SessionService has been disposed.');
     }
 
-    // Reuse the current session if already connected.
     if (isConnected && _sessionId != null) {
       return _sessionId!;
     }
@@ -73,7 +116,6 @@ class SessionService {
         );
       }
 
-      // Save the session locally before sending the start event.
       if (dao != null) {
         await dao.insertSession(
           currentSessionId,
@@ -83,7 +125,6 @@ class SessionService {
         recordCreated = true;
       }
 
-      // Send the backend-approved session.start envelope.
       final startMessage = WebSocketMessage(
         event: 'session.start',
         sessionId: currentSessionId,
@@ -93,7 +134,6 @@ class SessionService {
 
       webSocketClient.sendMessage(startMessage);
 
-      // Mark the session active after sending the start event.
       if (dao != null) {
         await dao.updateSessionStatus(
           currentSessionId,
@@ -101,9 +141,10 @@ class SessionService {
         );
       }
 
+      _hadActiveConnection = true;
+
       return currentSessionId;
     } catch (_) {
-      // Mark the local record as failed if it was created.
       if (recordCreated && dao != null) {
         try {
           await dao.updateSessionStatus(
@@ -117,6 +158,7 @@ class SessionService {
 
       _sessionId = null;
       _requestCounter = 0;
+      _hadActiveConnection = false;
 
       try {
         await webSocketClient.disconnect();
@@ -128,7 +170,57 @@ class SessionService {
     }
   }
 
-  /// Sends a generic event using the active session ID.
+  /// Attempts to restore a lost connection using bounded retries.
+  ///
+  /// A successful retry starts a completely new backend session.
+  Future<void> _recoverConnection() async {
+    if (_reconnectInProgress || _disposed || _isEnding) {
+      return;
+    }
+
+    _reconnectInProgress = true;
+    _hadActiveConnection = false;
+
+    // Identifies this retry cycle. endSession() invalidates it.
+    final generation = _reconnectGeneration;
+
+    try {
+      for (final delay in _reconnectDelays) {
+        if (_disposed ||
+            _isEnding ||
+            generation != _reconnectGeneration) {
+          return;
+        }
+
+        await Future<void>.delayed(delay);
+
+        if (_disposed ||
+            _isEnding ||
+            generation != _reconnectGeneration) {
+          return;
+        }
+
+        try {
+          await startSession();
+
+          // Do not keep a session created by an outdated retry cycle.
+          if (_disposed ||
+              _isEnding ||
+              generation != _reconnectGeneration) {
+            return;
+          }
+
+          return;
+        } catch (_) {
+          // Try the next configured delay.
+        }
+      }
+    } finally {
+      _reconnectInProgress = false;
+    }
+  }
+
+  /// Sends an event using the currently active session.
   String sendEvent({
     required String event,
     required dynamic data,
@@ -155,15 +247,19 @@ class SessionService {
     return requestId;
   }
 
-  /// Marks the local session as completed and disconnects.
+  /// Ends the active session and intentionally disconnects.
   Future<void> endSession() async {
+    // Invalidate any retry cycle already waiting to reconnect.
+    _reconnectGeneration++;
+
+    _isEnding = true;
+
     final currentSessionId = _sessionId;
     final dao = sessionDao;
 
     Object? persistenceError;
     StackTrace? persistenceStackTrace;
 
-    // Update the local database before disconnecting.
     try {
       if (currentSessionId != null && dao != null) {
         await dao.updateSessionStatus(
@@ -178,14 +274,17 @@ class SessionService {
 
     _sessionId = null;
     _requestCounter = 0;
+    _hadActiveConnection = false;
 
-    // Always attempt to disconnect, even if persistence fails.
     try {
       await webSocketClient.disconnect();
     } catch (error, stackTrace) {
       if (persistenceError == null) {
-        Error.throwWithStackTrace(error, stackTrace);
+        persistenceError = error;
+        persistenceStackTrace = stackTrace;
       }
+    } finally {
+      _isEnding = false;
     }
 
     if (persistenceError != null) {
@@ -200,11 +299,12 @@ class SessionService {
   Future<void> dispose() async {
     if (_disposed) return;
 
-    try {
-      await endSession();
-    } finally {
-      await webSocketClient.dispose();
-      _disposed = true;
-    }
+    await endSession();
+
+    await _connectionSubscription.cancel();
+
+    _disposed = true;
+
+    await webSocketClient.dispose();
   }
 }

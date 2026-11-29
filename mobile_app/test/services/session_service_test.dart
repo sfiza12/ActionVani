@@ -57,6 +57,16 @@ class FakeWebSocketClient extends WebSocketClient {
     );
   }
 
+  // Simulates an unexpected connection loss.
+  // Unlike disconnect(), this represents a connection failure
+  // rather than an intentional user disconnect.
+  void simulateUnexpectedDisconnect() {
+    connected = false;
+    _connectionStatesController.add(
+      WebSocketConnectionState.disconnected,
+    );
+  }
+
   @override
   Future<void> dispose() async {
     await disconnect();
@@ -110,16 +120,18 @@ void main() {
       expect(message.data, isEmpty);
     });
 
-    test('Starting an already connected session reuses its ID',
-        () async {
-      final firstSession = await sessionService.startSession();
-      final secondSession = await sessionService.startSession();
+    test(
+      'Starting an already connected session reuses its ID',
+      () async {
+        final firstSession = await sessionService.startSession();
+        final secondSession = await sessionService.startSession();
 
-      expect(secondSession, firstSession);
+        expect(secondSession, firstSession);
 
-      // Do not send another session.start for the same connection.
-      expect(fakeClient.sentMessages, hasLength(1));
-    });
+        // Do not send another session.start for the same connection.
+        expect(fakeClient.sentMessages, hasLength(1));
+      },
+    );
 
     test('Generates unique request IDs', () async {
       await sessionService.startSession();
@@ -210,6 +222,81 @@ void main() {
         ),
         throwsA(isA<StateError>()),
       );
+    });
+
+    // ---------------------------------------------------------
+    // WEBSOCKET RECONNECTION AND RECOVERY TESTS
+    // ---------------------------------------------------------
+
+    test('Reconnects after an unexpected disconnect', () async {
+      sessionService = SessionService(
+        webSocketClient: fakeClient,
+        reconnectDelays: [Duration.zero],
+      );
+
+      final originalSessionId = await sessionService.startSession();
+
+      fakeClient.simulateUnexpectedDisconnect();
+
+      // Allow the connection-state listener and retry to complete.
+      await Future<void>.delayed(
+        const Duration(milliseconds: 100),
+      );
+
+      expect(sessionService.isConnected, isTrue);
+      expect(sessionService.sessionId, isNot(originalSessionId));
+
+      // Initial session.start + reconnect session.start.
+      expect(fakeClient.sentMessages, hasLength(2));
+
+      final reconnectMessage = fakeClient.sentMessages.last;
+
+      expect(reconnectMessage.event, 'session.start');
+      expect(
+        reconnectMessage.sessionId,
+        sessionService.sessionId,
+      );
+    });
+
+    test('Does not reconnect after intentional disconnect', () async {
+      sessionService = SessionService(
+        webSocketClient: fakeClient,
+        reconnectDelays: [Duration.zero],
+      );
+
+      await sessionService.startSession();
+
+      await sessionService.endSession();
+
+      await Future<void>.delayed(
+        const Duration(milliseconds: 100),
+      );
+
+      expect(sessionService.isConnected, isFalse);
+      expect(sessionService.sessionId, isNull);
+
+      // Only the original session.start should exist.
+      expect(fakeClient.sentMessages, hasLength(1));
+    });
+
+    test('Does not reconnect after service disposal', () async {
+      sessionService = SessionService(
+        webSocketClient: fakeClient,
+        reconnectDelays: [Duration.zero],
+      );
+
+      await sessionService.startSession();
+
+      await sessionService.dispose();
+
+      await Future<void>.delayed(
+        const Duration(milliseconds: 100),
+      );
+
+      expect(fakeClient.isConnected, isFalse);
+
+      // Disposal must not initiate another session.
+      expect(fakeClient.sentMessages, hasLength(1));
     });
   });
 }
