@@ -7,8 +7,13 @@ Pipeline:
   Stage B: map_resolved_fields()      — deterministic field mapping
   Stage C: StageCEngine.run()         — LLM fallback for unresolved fields
 
-Contract (frozen, identical to mock.py):
+Contract V1 integration (Member 3 → Member 4 reference-aware path):
+  process_contract_v1(request) — dispatches ContractV1MappingRequest to
+  map_contract_v1_fields() with no Stage C involvement.
+
+Public interface contracts (frozen):
     process_form_fields(fields: list, user_information: dict) -> dict
+    process_contract_v1(request: ContractV1MappingRequest | dict) -> dict
 
 Calling convention:
     - Stage B SUGGESTED mappings are NEVER overwritten by Stage C.
@@ -16,24 +21,26 @@ Calling convention:
     - is_mock is always False.
     - processing_time_seconds is always measured.
     - all_mappings is auto-synced by FormMappingResponse validator.
+    - Contract V1 never invokes Stage C (privacy boundary not yet audited for V1).
 """
 
 import logging
 import os
 import time
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Union
 
 from backend.ai.common.config import ai_config
 from backend.ai.common.exceptions import AIInputError, AIModelUnavailableError, AIProcessingError
 from backend.ai.common.schemas import (
     AIResponseStatus,
+    ContractV1MappingRequest,
     FormFieldCandidate,
     FormFieldMapping,
     FormMappingResponse,
 )
 from backend.ai.reasoning.identity import resolve_field_identities
 from backend.ai.reasoning.llm_client import OllamaClient
-from backend.ai.reasoning.mapping import map_resolved_fields
+from backend.ai.reasoning.mapping import map_contract_v1_fields, map_resolved_fields
 from backend.ai.reasoning.stage_c import StageCEngine
 
 logger = logging.getLogger(__name__)
@@ -207,6 +214,119 @@ def process_form_fields(fields: list, user_information: dict) -> dict:
 def _finalize(response: FormMappingResponse, start_time: float) -> dict:
     """Stamp processing_time_seconds and is_mock=False on a Stage B response dict."""
     data = response.model_dump()
+    data["is_mock"] = False
+    data["processing_time_seconds"] = round(time.monotonic() - start_time, 4)
+    return data
+
+
+# ==============================================================================
+# Contract V1 Public Entry Point
+# ==============================================================================
+
+
+def process_contract_v1(request: Union[ContractV1MappingRequest, dict]) -> dict:
+    """
+    Public entry point for the Contract V1 reference-aware mapping pipeline.
+
+    Accepts a ContractV1MappingRequest (or a dict that can be validated into one)
+    and dispatches it to map_contract_v1_fields().
+
+    Design decisions:
+    - Strictly typed: only accepts inputs that are (or can be validated as)
+      ContractV1MappingRequest. Ambiguous or partial legacy dicts are rejected.
+    - No Stage C: the LLM boundary has not been independently audited for Contract V1
+      privacy requirements. Stage C remains legacy-only until that review is complete.
+    - No mock-mode dispatch for V1 (Contract V1 is deterministic; mock would need a
+      dedicated V1 mock implementation, which is a separate stage).
+    - is_mock=False always; processing_time_seconds is always measured.
+    - All Contract V1 safety guarantees from map_contract_v1_fields() are preserved:
+        * value=None on every mapping
+        * value_ref and option_ref are strictly request-originated or None
+        * Sensitive national/financial identifiers route to manual_handling
+        * option_ref is always None (M3 performs authoritative option resolution)
+        * No citizen values, selectors, or raw DOM identifiers are accepted or returned.
+
+    Args:
+        request: A ContractV1MappingRequest instance, or a dict suitable for
+                 ContractV1MappingRequest.model_validate(). Must NOT be a legacy
+                 fields-list / user_information dict — that format belongs to
+                 process_form_fields().
+
+    Returns:
+        dict: FormMappingResponse-compliant dictionary with is_mock=False
+              and processing_time_seconds measured.
+
+    Raises:
+        AIInputError: If request is not a ContractV1MappingRequest or cannot be
+                      safely validated into one (e.g. wrong type, missing required
+                      fields, duplicate references, unsafe metadata).
+    """
+    start_time = time.monotonic()
+
+    # --- Type guard: reject anything that is clearly a legacy-format input ---
+    # Legacy callers pass (fields: list, user_information: dict).
+    # If someone accidentally passes a plain list or a dict that looks like
+    # {user_information: {...}, fields: [{"id": ..., "selector": ...}]}
+    # we must not silently treat it as a Contract V1 payload, because that
+    # could bypass the privacy safeguards.
+    if isinstance(request, list):
+        raise AIInputError(
+            message=(
+                "process_contract_v1() does not accept a list. "
+                "Pass a ContractV1MappingRequest or its dict representation. "
+                "For legacy field lists, use process_form_fields()."
+            ),
+            details={"received_type": "list"},
+        )
+
+    if not isinstance(request, (ContractV1MappingRequest, dict)):
+        raise AIInputError(
+            message=(
+                "process_contract_v1() requires a ContractV1MappingRequest or dict. "
+                f"Received: {type(request).__name__}."
+            ),
+            details={"received_type": type(request).__name__},
+        )
+
+    # --- Validate / coerce dict into ContractV1MappingRequest ---
+    # ContractV1MappingRequest.model_validate() enforces:
+    #   - extra="forbid" (no undeclared keys, e.g. 'selector', raw values)
+    #   - Reference uniqueness validator (no duplicate field_ids or value_refs)
+    #   - Metadata safety validator on ContractV1Field (no DOM keys or credentials)
+    # Any ValidationError is surfaced as AIInputError with a safe message.
+    if not isinstance(request, ContractV1MappingRequest):
+        try:
+            from pydantic import ValidationError
+            request = ContractV1MappingRequest.model_validate(request)
+        except Exception as exc:
+            # Do NOT include the raw exc in the public message — it may contain
+            # fragments of the caller's data. Log at debug level only.
+            logger.debug("Contract V1 validation failed: %s", exc)
+            raise AIInputError(
+                message=(
+                    "Contract V1 request validation failed. "
+                    "Ensure all field_ids and value_refs are unique, "
+                    "and that no raw citizen values, DOM selectors, or "
+                    "credential fields are present."
+                ),
+                details={"validation_error": "schema_validation_failed"},
+            ) from None
+
+    # --- Dispatch to Contract V1 deterministic mapper ---
+    try:
+        v1_response: FormMappingResponse = map_contract_v1_fields(request)
+    except Exception as exc:
+        logger.error(
+            "Contract V1 mapping failed unexpectedly: %s",
+            type(exc).__name__,
+        )
+        raise AIProcessingError(
+            message="Contract V1 mapping encountered an internal error.",
+            details={"error_type": type(exc).__name__},
+        ) from None
+
+    # --- Stamp timing and return ---
+    data = v1_response.model_dump()
     data["is_mock"] = False
     data["processing_time_seconds"] = round(time.monotonic() - start_time, 4)
     return data

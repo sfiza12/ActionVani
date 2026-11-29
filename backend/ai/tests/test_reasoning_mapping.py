@@ -15,11 +15,18 @@ from pydantic import ValidationError
 
 from backend.ai.common.schemas import (
     AIResponseStatus,
+    ContractV1Field,
+    ContractV1MappingRequest,
+    ContractV1Option,
     FieldMappingStatus,
+    FieldValidationMetadata,
     FormFieldCandidate,
     FormFieldMapping,
     FormMappingResponse,
+    MappingContext,
     SelectOption,
+    SupportedLanguage,
+    UserValueDescriptor,
 )
 from backend.ai.reasoning.identity import SemanticIdentity
 from backend.ai.reasoning.mapping import (
@@ -33,6 +40,7 @@ from backend.ai.reasoning.mapping import (
     is_field_never_auto_mappable,
     lookup_value_by_field_identifier,
     lookup_value_for_identity,
+    map_contract_v1_fields,
     map_resolved_fields,
     normalize_user_key,
     validate_checkbox_value,
@@ -1200,3 +1208,741 @@ class TestStructuredDropdownOptions:
         assert mapping["field_id"] == "gender"
         assert mapping["value"] == "female"  # exact HTML option value!
         assert mapping["status"] == "suggested"
+
+
+# ==============================================================================
+# Contract V1 Reference-Aware Mapping Tests
+# ==============================================================================
+
+class TestContractV1ReferenceAwareMapping:
+    """
+    Dedicated test suite for map_contract_v1_fields().
+    Verifies reference-aware mapping without citizen raw values,
+    preservation of semantic identity distinctions, dropdown privacy,
+    consent safety, and response consistency.
+    """
+
+    # --- Group A: Valid Semantic Mapping ---
+
+    def test_v1_applicant_name_mapped(self):
+        """Applicant name field matches Profile Full Name descriptor."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_applicant_name",
+                    label="Full Name",
+                    field_type="text",
+                    required=True,
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_name_01",
+                    source_label="Full Name",
+                    data_type="text",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert resp.status == AIResponseStatus.SUCCESS
+        assert len(resp.suggested_mappings) == 1
+        m = resp.suggested_mappings[0]
+        assert m.target_field == "f_applicant_name"
+        assert m.field_id == "f_applicant_name"
+        assert m.status == FieldMappingStatus.MAPPED
+        assert m.value_ref == "v_name_01"
+        assert m.value is None
+        assert m.confidence == CONFIDENCE_EXACT_SEMANTIC
+        assert resp.ready_for_review is True
+
+    def test_v1_family_vs_personal_income_distinction(self):
+        """Family income descriptor must not map to personal income field, and vice versa."""
+        req_cross = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_personal_income", label="Personal Income", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_fam_inc", source_label="Family Income", data_type="text")
+            ],
+        )
+        resp_cross = map_contract_v1_fields(req_cross)
+        assert len(resp_cross.suggested_mappings) == 0
+        assert len(resp_cross.missing_fields) == 1
+        assert resp_cross.missing_fields[0].status == FieldMappingStatus.MISSING_VALUE
+
+        req_correct = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_fam_inc", label="Annual Family Income", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_fam_inc", source_label="Family Income", data_type="text")
+            ],
+        )
+        resp_correct = map_contract_v1_fields(req_correct)
+        assert len(resp_correct.suggested_mappings) == 1
+        assert resp_correct.suggested_mappings[0].value_ref == "v_fam_inc"
+
+    def test_v1_current_vs_permanent_address_distinction(self):
+        """Current address descriptor must not map to permanent address field."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_perm_addr", label="Permanent Address", field_type="textarea")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_curr_addr", source_label="Current Address", data_type="text")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.missing_fields) == 1
+        assert resp.missing_fields[0].status == FieldMappingStatus.MISSING_VALUE
+
+    def test_v1_primary_vs_alternate_mobile_distinction(self):
+        """Alternate mobile descriptor must not map to primary mobile field."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_mobile", label="Mobile Number", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_alt_mob", source_label="Alternate Mobile", data_type="text")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.missing_fields) == 1
+
+    def test_v1_date_of_birth_vs_application_date_distinction(self):
+        """Date of birth descriptor must not map to application date field."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_app_date", label="Application Date", field_type="date")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_dob", source_label="Date of Birth", data_type="date")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.missing_fields) == 1
+
+    def test_v1_father_mother_guardian_distinctions(self):
+        """Father, Mother, and Guardian names must never cross-map."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_father", label="Father Name", field_type="text"),
+                ContractV1Field(field_id="f_mother", label="Mother Name", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_mother", source_label="Mother Name", data_type="text"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        # Mother mapped, father missing
+        assert len(resp.suggested_mappings) == 1
+        assert resp.suggested_mappings[0].target_field == "f_mother"
+        assert resp.suggested_mappings[0].value_ref == "v_mother"
+
+        assert len(resp.missing_fields) == 1
+        assert resp.missing_fields[0].target_field == "f_father"
+
+    # --- Group B: Reference Integrity & Zero Citizen Values ---
+
+    def test_v1_all_mappings_have_value_none(self):
+        """Under Contract V1, every mapping item strictly has value=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text"),
+                ContractV1Field(field_id="f_dob", label="Date of Birth", field_type="date"),
+                ContractV1Field(field_id="f_pass", label="Password", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Profile Full Name"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        for m in resp.all_mappings:
+            assert m.value is None
+
+    def test_v1_value_ref_originates_in_request(self):
+        """Any returned value_ref must exist in the request's user_values."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_email", label="Email Address", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_email_99", source_label="Email Address")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert resp.suggested_mappings[0].value_ref == "v_email_99"
+
+    def test_v1_empty_request_handled_cleanly(self):
+        """Empty request returns empty response with ready_for_review=True."""
+        req = ContractV1MappingRequest(fields=[], user_values=[])
+        resp = map_contract_v1_fields(req)
+        assert resp.status == AIResponseStatus.SUCCESS
+        assert resp.ready_for_review is True
+        assert len(resp.all_mappings) == 0
+
+    # --- Group C: Missing and Ambiguous Cases ---
+
+    def test_v1_missing_value_when_no_descriptor(self):
+        """Field with no descriptor returns MISSING_VALUE and ready_for_review=False."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_dob", label="Date of Birth", field_type="date")
+            ],
+            user_values=[],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.missing_fields) == 1
+        assert resp.missing_fields[0].status == FieldMappingStatus.MISSING_VALUE
+        assert resp.ready_for_review is False
+
+    def test_v1_ambiguous_when_multiple_descriptors_match(self):
+        """Multiple descriptors matching the same semantic identity yield AMBIGUOUS."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name_profile", source_label="Profile Full Name"),
+                UserValueDescriptor(value_ref="v_name_candidate", source_label="Candidate Name"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.ambiguous_mappings) == 1
+        amb = resp.ambiguous_mappings[0]
+        assert amb.status == FieldMappingStatus.AMBIGUOUS
+        assert amb.candidate_values == ["v_name_profile", "v_name_candidate"]
+        assert resp.ready_for_review is False
+
+    def test_v1_generic_descriptor_does_not_map(self):
+        """Generic descriptors ('Profile', 'Document', 'User Input') do not map arbitrary fields."""
+        for generic_label in ["Profile", "Document", "Uploaded Document", "User Input"]:
+            req = ContractV1MappingRequest(
+                fields=[
+                    ContractV1Field(field_id="f_name", label="Full Name", field_type="text")
+                ],
+                user_values=[
+                    UserValueDescriptor(value_ref="v_gen", source_label=generic_label)
+                ],
+            )
+            resp = map_contract_v1_fields(req)
+            assert len(resp.suggested_mappings) == 0
+            assert len(resp.missing_fields) == 1
+            assert resp.missing_fields[0].status == FieldMappingStatus.MISSING_VALUE
+
+    def test_v1_type_incompatible_descriptor_does_not_map(self):
+        """Descriptor with incompatible data_type (e.g. number for date field) does not map."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_dob", label="Date of Birth", field_type="date")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_dob", source_label="Date of Birth", data_type="number")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.missing_fields) == 1
+
+    def test_v1_missing_optional_data_type_handled_safely(self):
+        """Descriptor with data_type=None matches cleanly based on semantic source_label."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Full Name", data_type=None)
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 1
+        assert resp.suggested_mappings[0].value_ref == "v_name"
+
+    def test_v1_semantic_conflict_returns_ambiguous(self):
+        """Conflicting field identifiers (e.g. id=f_father_name, label=Mother Name) return AMBIGUOUS."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="father_name", label="Mother Name", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_mother", source_label="Mother Name")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.ambiguous_mappings) == 1
+        assert resp.ambiguous_mappings[0].status == FieldMappingStatus.AMBIGUOUS
+
+    # --- Group D: Dropdown Privacy ---
+
+    def test_v1_dropdown_does_not_guess_options_from_generic_descriptor(self):
+        """Privacy Rule: Never guess dropdown option_ref from generic descriptor like 'Profile Gender'."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_male", label="Male"),
+                        ContractV1Option(option_ref="opt_female", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_gender",
+                    source_label="Profile Gender",
+                    data_type="select",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 1
+        m = resp.suggested_mappings[0]
+        assert m.status == FieldMappingStatus.MAPPED
+        assert m.value_ref == "v_gender"
+        # Option must NOT be guessed!
+        assert m.option_ref is None
+
+    def test_v1_dropdown_descriptor_source_label_female_does_not_guess_option_ref(self):
+        """Dropdown field with descriptor having source_label='Female' does NOT populate option_ref='opt_female'. option_ref remains None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_male", label="Male"),
+                        ContractV1Option(option_ref="opt_female", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_fem",
+                    source_label="Female",
+                    data_type="select",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        # source_label describes provenance, not authoritative citizen choice; option_ref must strictly be None
+        for m in resp.all_mappings:
+            assert m.option_ref is None
+            assert m.option_ref != "opt_female"
+
+    def test_v1_dropdown_matching_semantic_identity_maps_value_ref_with_option_ref_none(self):
+        """Dropdown field with matching semantic identity maps value_ref normally while option_ref remains None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_male", label="Male"),
+                        ContractV1Option(option_ref="opt_female", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_gender",
+                    source_label="Profile Gender",
+                    data_type="select",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 1
+        m = resp.suggested_mappings[0]
+        assert m.status == FieldMappingStatus.MAPPED
+        assert m.value_ref == "v_gender"
+        assert m.option_ref is None
+        assert m.value is None
+
+    def test_v1_dropdown_single_allowed_option_ref_does_not_guess_option_ref(self):
+        """Single-option allowed_option_refs does not cause automatic option_ref guessing."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    validation=FieldValidationMetadata(allowed_option_refs=["opt_female"]),
+                    options=[
+                        ContractV1Option(option_ref="opt_male", label="Male"),
+                        ContractV1Option(option_ref="opt_female", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_gender",
+                    source_label="Profile Gender",
+                    data_type="select",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 1
+        m = resp.suggested_mappings[0]
+        assert m.value_ref == "v_gender"
+        assert m.option_ref is None
+
+    def test_v1_dropdown_no_invented_or_cross_field_option_refs(self):
+        """No invented option_ref or cross-field option ref can ever be returned."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_category",
+                    label="Category",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_cat_gen", label="General"),
+                        ContractV1Option(option_ref="opt_cat_obc", label="OBC"),
+                    ],
+                ),
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_gen_male", label="Male"),
+                        ContractV1Option(option_ref="opt_gen_fem", label="Female"),
+                    ],
+                ),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_cat", source_label="Caste Category"),
+                UserValueDescriptor(value_ref="v_gen", source_label="Gender"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 2
+        for m in resp.suggested_mappings:
+            # Under Contract V1, option_ref is strictly None, guaranteeing zero cross-field or invented refs
+            assert m.option_ref is None
+            assert m.value is None
+
+    def test_v1_dropdown_unmatched_label_leaves_option_ref_none(self):
+        """Descriptor that does not match any option label leaves option_ref=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_male", label="Male"),
+                        ContractV1Option(option_ref="opt_female", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(
+                    value_ref="v_other",
+                    source_label="Other Gender",
+                    data_type="select",
+                )
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 1
+        assert resp.suggested_mappings[0].option_ref is None
+
+    # --- Group E: Safety ---
+
+    def test_v1_aadhaar_routes_to_manual_handling(self):
+        """Aadhaar field routes to manual handling with value_ref=None, option_ref=None, value=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_aadhaar", label="Aadhaar Number", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_aadh", source_label="Aadhaar Number")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        m = resp.manual_handling[0]
+        assert m.status == FieldMappingStatus.MANUAL_HANDLING
+        assert m.target_field == "f_aadhaar"
+        assert m.value_ref is None
+        assert m.option_ref is None
+        assert m.value is None
+        assert "Sensitive national/financial identifier" in m.reasoning
+        assert "v_aadh" not in m.reasoning
+        assert resp.ready_for_review is False
+
+    def test_v1_pan_routes_to_manual_handling(self):
+        """PAN field routes to manual handling with value_ref=None, option_ref=None, value=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_pan", label="Permanent Account Number (PAN)", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_pan", source_label="PAN Card")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        m = resp.manual_handling[0]
+        assert m.status == FieldMappingStatus.MANUAL_HANDLING
+        assert m.target_field == "f_pan"
+        assert m.value_ref is None
+        assert m.option_ref is None
+        assert m.value is None
+        assert "Sensitive national/financial identifier" in m.reasoning
+        assert "v_pan" not in m.reasoning
+        assert resp.ready_for_review is False
+
+    def test_v1_bank_account_routes_to_manual_handling(self):
+        """Bank account field routes to manual handling with value_ref=None, option_ref=None, value=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_bank", label="Bank Account Number", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_bank", source_label="Bank Account")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        m = resp.manual_handling[0]
+        assert m.status == FieldMappingStatus.MANUAL_HANDLING
+        assert m.target_field == "f_bank"
+        assert m.value_ref is None
+        assert m.option_ref is None
+        assert m.value is None
+        assert "Sensitive national/financial identifier" in m.reasoning
+        assert "v_bank" not in m.reasoning
+        assert resp.ready_for_review is False
+
+    def test_v1_ifsc_routes_to_manual_handling(self):
+        """IFSC field routes to manual handling with value_ref=None, option_ref=None, value=None."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_ifsc", label="IFSC Code", field_type="text")
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_ifsc", source_label="IFSC Code")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        m = resp.manual_handling[0]
+        assert m.status == FieldMappingStatus.MANUAL_HANDLING
+        assert m.target_field == "f_ifsc"
+        assert m.value_ref is None
+        assert m.option_ref is None
+        assert m.value is None
+        assert "Sensitive national/financial identifier" in m.reasoning
+        assert "v_ifsc" not in m.reasoning
+        assert resp.ready_for_review is False
+
+    def test_v1_sensitive_fields_reasoning_redacted(self):
+        """Aadhaar, PAN, Bank, IFSC fields route to manual handling with null references and no sensitive details."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_aadhaar", label="Aadhaar Number", field_type="text"),
+                ContractV1Field(field_id="f_pan", label="PAN Number", field_type="text"),
+                ContractV1Field(field_id="f_bank", label="Bank Account Number", field_type="text"),
+                ContractV1Field(field_id="f_ifsc", label="IFSC Code", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_aadh", source_label="Aadhaar Number"),
+                UserValueDescriptor(value_ref="v_pan", source_label="PAN Card"),
+                UserValueDescriptor(value_ref="v_bank", source_label="Bank Account"),
+                UserValueDescriptor(value_ref="v_ifsc", source_label="IFSC Code"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 4
+        assert resp.ready_for_review is False
+        for m in resp.manual_handling:
+            assert m.status == FieldMappingStatus.MANUAL_HANDLING
+            assert m.value_ref is None
+            assert m.option_ref is None
+            assert m.value is None
+            assert "prohibited from automated mapping" in m.reasoning
+            # Ensure no value references or citizen tokens leaked into reasoning
+            assert "v_aadh" not in m.reasoning
+            assert "v_pan" not in m.reasoning
+            assert "v_bank" not in m.reasoning
+            assert "v_ifsc" not in m.reasoning
+
+    def test_v1_non_sensitive_fields_continue_mapping_normally(self):
+        """Non-sensitive text fields continue mapping value_ref normally with canonical MAPPED status."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Applicant Full Name", field_type="text"),
+                ContractV1Field(field_id="f_dob", label="Date of Birth", field_type="date"),
+                ContractV1Field(field_id="f_email", label="Email Address", field_type="text"),
+                ContractV1Field(field_id="f_mobile", label="Mobile Number", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Full Name"),
+                UserValueDescriptor(value_ref="v_dob", source_label="Date of Birth", data_type="date"),
+                UserValueDescriptor(value_ref="v_email", source_label="Email ID"),
+                UserValueDescriptor(value_ref="v_mobile", source_label="Phone Number"),
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 4
+        assert len(resp.manual_handling) == 0
+        assert len(resp.missing_fields) == 0
+        assert resp.ready_for_review is True
+        for m in resp.suggested_mappings:
+            assert m.status == FieldMappingStatus.MAPPED
+            assert m.value_ref is not None
+            assert m.option_ref is None
+            assert m.value is None
+
+    def test_v1_never_auto_map_fields_routed_to_unsupported(self):
+        """Password, OTP, CAPTCHA, MPIN are routed to UNSUPPORTED and manual_handling."""
+        for term in ["password", "otp", "captcha", "mpin", "auth_token"]:
+            req = ContractV1MappingRequest(
+                fields=[
+                    ContractV1Field(field_id=f"f_{term}", label=f"Enter {term}", field_type="text")
+                ],
+                user_values=[
+                    UserValueDescriptor(value_ref="v_secret", source_label=term)
+                ],
+            )
+            resp = map_contract_v1_fields(req)
+            assert len(resp.suggested_mappings) == 0
+            assert len(resp.manual_handling) == 1
+            assert resp.manual_handling[0].status == FieldMappingStatus.UNSUPPORTED
+            assert resp.ready_for_review is False
+
+    def test_v1_consent_checkbox_defaults_to_manual_handling(self):
+        """Consent checkboxes default to MANUAL_HANDLING (consent must never be inferred)."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_agree",
+                    label="I hereby declare and agree to terms and conditions",
+                    field_type="checkbox",
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_agree", source_label="Agreed", data_type="boolean")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        assert resp.manual_handling[0].status == FieldMappingStatus.MANUAL_HANDLING
+        assert "AI cannot infer consent" in resp.manual_handling[0].reasoning
+
+    def test_v1_pre_flagged_validation_manual_handling(self):
+        """Field pre-flagged with validation.manual_handling=True routes to MANUAL_HANDLING."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_custom",
+                    label="Custom Upload",
+                    field_type="text",
+                    validation=FieldValidationMetadata(manual_handling=True),
+                )
+            ],
+            user_values=[],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.manual_handling) == 1
+        assert resp.manual_handling[0].status == FieldMappingStatus.MANUAL_HANDLING
+
+    def test_v1_unsupported_control_type_radio(self):
+        """Radio group control is routed to UNSUPPORTED and manual_handling."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_category",
+                    label="Category",
+                    field_type="radio",
+                )
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_cat", source_label="Category")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        assert len(resp.suggested_mappings) == 0
+        assert len(resp.manual_handling) == 1
+        assert resp.manual_handling[0].status == FieldMappingStatus.UNSUPPORTED
+
+    # --- Group F: Response Consistency & Legacy Preservation ---
+
+    def test_v1_canonical_statuses_in_response(self):
+        """V1 responses utilize canonical statuses: mapped, missing_value, unsupported."""
+        req = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text"),
+                ContractV1Field(field_id="f_dob", label="Date of Birth", field_type="date"),
+                ContractV1Field(field_id="f_pass", label="Password", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Profile Full Name")
+            ],
+        )
+        resp = map_contract_v1_fields(req)
+        statuses = {m.status for m in resp.all_mappings}
+        assert FieldMappingStatus.MAPPED in statuses
+        assert FieldMappingStatus.MISSING_VALUE in statuses
+        assert FieldMappingStatus.UNSUPPORTED in statuses
+
+    def test_v1_ready_for_review_conservative_policy(self):
+        """ready_for_review is True only when all fields are successfully mapped."""
+        req_partial = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text"),
+                ContractV1Field(field_id="f_income", label="Income", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Profile Full Name")
+            ],
+        )
+        resp_partial = map_contract_v1_fields(req_partial)
+        assert resp_partial.ready_for_review is False
+
+        req_complete = ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_name", label="Full Name", field_type="text"),
+            ],
+            user_values=[
+                UserValueDescriptor(value_ref="v_name", source_label="Profile Full Name")
+            ],
+        )
+        resp_complete = map_contract_v1_fields(req_complete)
+        assert resp_complete.ready_for_review is True
+
+    def test_v1_legacy_pipeline_remains_intact_and_unaffected(self):
+        """Legacy map_resolved_fields pipeline continues functioning with raw citizen values and legacy statuses."""
+        candidate = _make_candidate(
+            id="name",
+            name="name",
+            label="Full Name",
+            type="text",
+            selector="#name",
+        )
+        legacy_resp = map_resolved_fields([candidate], {"name": "Priya Sharma"})
+        assert legacy_resp.status == AIResponseStatus.SUCCESS
+        assert len(legacy_resp.suggested_mappings) == 1
+        m = legacy_resp.suggested_mappings[0]
+        assert m.target_field == "name"
+        assert m.value == "Priya Sharma"  # Raw citizen value preserved in legacy path!
+        assert m.status == FieldMappingStatus.SUGGESTED  # Legacy status preserved!
+        assert legacy_resp.ready_for_review is True
+

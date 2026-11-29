@@ -43,15 +43,21 @@ from pydantic import ValidationError
 from backend.ai.common.schemas import (
     AgreedIntent,
     AIResponseStatus,
+    ContractV1Field,
+    ContractV1MappingRequest,
+    ContractV1Option,
     DocumentExtractionResponse,
     DocumentType,
     FieldMappingStatus,
+    FieldValidationMetadata,
     FormFieldCandidate,
     FormFieldMapping,
     FormMappingRequest,
     FormMappingResponse,
     IntentClassificationResponse,
+    MappingContext,
     SupportedLanguage,
+    UserValueDescriptor,
 )
 
 
@@ -657,5 +663,460 @@ def test_manual_handling_synthetic_radio_unresolvable_identifier():
     assert mapping.status == FieldMappingStatus.MANUAL_HANDLING
     assert resp.ready_for_review is False
     assert "cannot be resolved for automated filling" in mapping.reasoning
+
+
+# ==============================================================================
+# 22. Contract V1 Schema & Privacy Foundation Tests
+# ==============================================================================
+
+def test_contract_v1_request_valid_with_context():
+    """Valid Contract V1 request with fields, user_values, and context."""
+    req = ContractV1MappingRequest(
+        fields=[
+            ContractV1Field(
+                field_id="f_applicant_name",
+                label="Full Name",
+                field_type="text",
+                required=True,
+                validation=FieldValidationMetadata(min_length=2, max_length=100),
+            ),
+            ContractV1Field(
+                field_id="f_gender",
+                label="Gender",
+                field_type="select",
+                required=False,
+                options=[
+                    ContractV1Option(option_ref="opt_f", label="Female"),
+                    ContractV1Option(option_ref="opt_m", label="Male"),
+                ],
+            ),
+        ],
+        user_values=[
+            UserValueDescriptor(
+                value_ref="v_name_01",
+                source_label="Profile Full Name",
+                data_type="text",
+            ),
+            UserValueDescriptor(
+                value_ref="v_gender_01",
+                source_label="Profile Gender",
+                data_type="select",
+            ),
+        ],
+        context=MappingContext(
+            task_type="scholarship_application",
+            language=SupportedLanguage.EN,
+            form_category="education",
+        ),
+    )
+    assert len(req.fields) == 2
+    assert len(req.user_values) == 2
+    assert req.context is not None
+    assert req.context.language == SupportedLanguage.EN
+    assert req.context.task_type == "scholarship_application"
+
+
+def test_contract_v1_request_valid_without_context():
+    """Valid Contract V1 request with optional context omitted."""
+    req = ContractV1MappingRequest(
+        fields=[
+            ContractV1Field(
+                field_id="f_dob",
+                label="Date of Birth",
+                field_type="date",
+                required=True,
+            )
+        ],
+        user_values=[
+            UserValueDescriptor(
+                value_ref="v_dob_01",
+                source_label="Aadhaar Date of Birth",
+                data_type="date",
+            )
+        ],
+        context=None,
+    )
+    assert len(req.fields) == 1
+    assert req.context is None
+
+
+def test_contract_v1_field_required_properties_validation():
+    """field_id, label, and field_type are required and cannot be empty or whitespace."""
+    with pytest.raises(ValidationError):
+        ContractV1Field(field_id="", label="Full Name", field_type="text")
+
+    with pytest.raises(ValidationError):
+        ContractV1Field(field_id="f1", label="   ", field_type="text")
+
+    with pytest.raises(ValidationError):
+        ContractV1Field(field_id="f1", label="Full Name", field_type="")
+
+
+def test_contract_v1_user_value_descriptor_validation():
+    """value_ref and source_label are required and cannot be empty."""
+    with pytest.raises(ValidationError):
+        UserValueDescriptor(value_ref="", source_label="Name")
+
+    with pytest.raises(ValidationError):
+        UserValueDescriptor(value_ref="v1", source_label="   ")
+
+    # Valid descriptor
+    desc = UserValueDescriptor(value_ref="v1", source_label="Profile Name")
+    assert desc.value_ref == "v1"
+    assert desc.source_label == "Profile Name"
+    assert desc.data_type is None  # Optional
+
+
+def test_contract_v1_option_validation():
+    """option_ref and label are required and cannot be empty."""
+    with pytest.raises(ValidationError):
+        ContractV1Option(option_ref="", label="Option Label")
+
+    with pytest.raises(ValidationError):
+        ContractV1Option(option_ref="opt_1", label="")
+
+    opt = ContractV1Option(option_ref="opt_1", label="Option 1")
+    assert opt.option_ref == "opt_1"
+    assert opt.label == "Option 1"
+
+
+def test_field_validation_metadata_valid_min_max():
+    """Valid min_length and max_length constraints."""
+    val = FieldValidationMetadata(min_length=2, max_length=50)
+    assert val.min_length == 2
+    assert val.max_length == 50
+
+
+def test_field_validation_metadata_negative_lengths_rejected():
+    """Negative min_length or max_length is rejected by ge=0 validator."""
+    with pytest.raises(ValidationError):
+        FieldValidationMetadata(min_length=-1)
+
+    with pytest.raises(ValidationError):
+        FieldValidationMetadata(max_length=-5)
+
+
+def test_field_validation_metadata_min_greater_than_max_rejected():
+    """min_length > max_length is rejected."""
+    with pytest.raises(ValidationError) as exc_info:
+        FieldValidationMetadata(min_length=50, max_length=20)
+    assert "min_length (50) cannot be greater than max_length (20)" in str(exc_info.value)
+
+
+def test_field_validation_metadata_allowed_option_refs():
+    """allowed_option_refs accepts non-empty option references and rejects empty ones."""
+    val = FieldValidationMetadata(allowed_option_refs=["opt_01", "opt_02"])
+    assert val.allowed_option_refs == ["opt_01", "opt_02"]
+
+    with pytest.raises(ValidationError):
+        FieldValidationMetadata(allowed_option_refs=["opt_01", "   "])
+
+
+def test_field_validation_metadata_confirmation_and_manual_handling():
+    """requires_confirmation and manual_handling boolean flags."""
+    val = FieldValidationMetadata(requires_confirmation=True, manual_handling=True)
+    assert val.requires_confirmation is True
+    assert val.manual_handling is True
+
+
+def test_legacy_form_field_mapping_without_refs_remains_valid():
+    """Existing legacy mapping without value_ref or option_ref remains completely valid."""
+    mapping = FormFieldMapping(
+        target_field="name",
+        status=FieldMappingStatus.SUGGESTED,
+        value="Priya Sharma",
+    )
+    assert mapping.target_field == "name"
+    assert mapping.field_id == "name"
+    assert mapping.value == "Priya Sharma"
+    assert mapping.value_ref is None
+    assert mapping.option_ref is None
+    assert mapping.status == FieldMappingStatus.SUGGESTED
+
+
+def test_mapping_reference_fields_default_to_none():
+    """value_ref and option_ref default to None on FormFieldMapping."""
+    mapping = FormFieldMapping(
+        target_field="dob",
+        status=FieldMappingStatus.MISSING,
+    )
+    assert mapping.value_ref is None
+    assert mapping.option_ref is None
+
+
+def test_mapping_with_value_ref_and_option_ref_validates():
+    """FormFieldMapping accepts and preserves value_ref and option_ref under Contract V1."""
+    mapping = FormFieldMapping(
+        target_field="f_gender",
+        field_id="f_gender",
+        status=FieldMappingStatus.MAPPED,
+        value=None,  # Value is None under Contract V1
+        value_ref="v_gender_01",
+        option_ref="opt_female",
+        field_type="select",
+        confidence=0.95,
+        reasoning="Matched Profile Gender to female option reference.",
+    )
+    assert mapping.target_field == "f_gender"
+    assert mapping.field_id == "f_gender"
+    assert mapping.status == FieldMappingStatus.MAPPED
+    assert mapping.value is None
+    assert mapping.value_ref == "v_gender_01"
+    assert mapping.option_ref == "opt_female"
+    assert mapping.confidence == 0.95
+
+
+def test_mapping_target_field_and_field_id_sync_with_v1_status():
+    """field_id synchronizes to target_field under FieldMappingStatus.MAPPED."""
+    mapping = FormFieldMapping(
+        field_id="f_name",
+        status=FieldMappingStatus.MAPPED,
+        value_ref="v_name_01",
+    )
+    assert mapping.target_field == "f_name"
+    assert mapping.field_id == "f_name"
+
+
+def test_legacy_value_field_remains_supported():
+    """Legacy value field remains supported across data types."""
+    mapping = FormFieldMapping(
+        target_field="age",
+        status=FieldMappingStatus.SUGGESTED,
+        value=25,
+    )
+    assert mapping.value == 25
+
+
+def test_v1_canonical_statuses_accepted():
+    """Canonical V1 statuses are accepted and distinct from legacy statuses."""
+    m_mapped = FormFieldMapping(target_field="f1", status=FieldMappingStatus.MAPPED, value_ref="v1")
+    assert m_mapped.status == FieldMappingStatus.MAPPED
+    assert m_mapped.status.value == "mapped"
+
+    m_missing_val = FormFieldMapping(target_field="f2", status=FieldMappingStatus.MISSING_VALUE)
+    assert m_missing_val.status == FieldMappingStatus.MISSING_VALUE
+    assert m_missing_val.status.value == "missing_value"
+
+    m_unsupported = FormFieldMapping(target_field="f3", status=FieldMappingStatus.UNSUPPORTED, field_type="radio")
+    assert m_unsupported.status == FieldMappingStatus.UNSUPPORTED
+    assert m_unsupported.status.value == "unsupported"
+
+
+def test_legacy_statuses_accepted_and_serialized_unchanged():
+    """Legacy statuses serialize to their exact original string values."""
+    assert FieldMappingStatus.SUGGESTED.value == "suggested"
+    assert FieldMappingStatus.MISSING.value == "missing"
+    assert FieldMappingStatus.AMBIGUOUS.value == "ambiguous"
+    assert FieldMappingStatus.MANUAL_HANDLING.value == "manual_handling"
+
+    m = FormFieldMapping(target_field="name", status=FieldMappingStatus.SUGGESTED, value="Priya")
+    dumped = m.model_dump()
+    assert dumped["status"] == "suggested"
+
+
+def test_contract_v1_field_does_not_define_raw_selector():
+    """ContractV1Field does not define a selector attribute."""
+    assert hasattr(ContractV1Field, "selector") is False
+    field = ContractV1Field(field_id="f1", label="Name", field_type="text")
+    assert "selector" not in field.model_dump()
+
+
+def test_contract_v1_option_does_not_require_actual_value():
+    """ContractV1Option does not require or define an HTML value attribute."""
+    assert hasattr(ContractV1Option, "value") is False
+    opt = ContractV1Option(option_ref="opt_1", label="First Option")
+    dumped = opt.model_dump()
+    assert "value" not in dumped
+    assert dumped["option_ref"] == "opt_1"
+    assert dumped["label"] == "First Option"
+
+
+def test_user_value_descriptor_strictly_forbids_citizen_value():
+    """UserValueDescriptor forbids citizen value field and raises on extra attributes."""
+    assert hasattr(UserValueDescriptor, "value") is False
+
+    # extra='forbid' prevents citizen value injection
+    with pytest.raises(ValidationError):
+        UserValueDescriptor(
+            value_ref="v1",
+            source_label="Name",
+            value="Priya Sharma",  # Forbidden!
+        )
+
+
+def test_contract_v1_models_forbid_passwords_and_otps():
+    """ContractV1 models forbid sensitive credential fields via extra='forbid'."""
+    with pytest.raises(ValidationError):
+        UserValueDescriptor(
+            value_ref="v1",
+            source_label="Safe Label",
+            password="secret_password",  # Forbidden!
+        )
+
+    with pytest.raises(ValidationError):
+        MappingContext(
+            task_type="test",
+            otp="123456",  # Forbidden!
+        )
+
+    with pytest.raises(ValidationError):
+        ContractV1MappingRequest(
+            fields=[],
+            user_values=[],
+            credentials="user_token",  # Forbidden!
+        )
+
+
+# ==============================================================================
+# 23. Contract V1 Metadata Privacy & Reference Uniqueness Safeguards
+# ==============================================================================
+
+def test_contract_v1_field_safe_metadata_accepted():
+    """Ordinary safe non-citizen descriptive metadata is accepted."""
+    field = ContractV1Field(
+        field_id="f1",
+        label="First Name",
+        field_type="text",
+        metadata={
+            "placeholder": "Enter your first name",
+            "section": "Applicant Details",
+            "help_text": "As written on your educational certificate",
+            "display_order": 1,
+        },
+    )
+    assert field.metadata is not None
+    assert field.metadata["placeholder"] == "Enter your first name"
+    assert field.metadata["section"] == "Applicant Details"
+
+
+def test_contract_v1_field_prohibited_metadata_keys_rejected():
+    """Prohibited keys (selector, xpath, raw_id, password, value, otp, etc.) are rejected."""
+    prohibited_keys = [
+        "selector",
+        "xpath",
+        "css_selector",
+        "raw_selector",
+        "raw_id",
+        "raw_name",
+        "html_id",
+        "html_name",
+        "dom_id",
+        "dom_name",
+        "value",
+        "raw_value",
+        "citizen_value",
+        "actual_value",
+        "password",
+        "passwd",
+        "otp",
+        "token",
+        "auth_token",
+        "secret",
+        "credential",
+        "credentials",
+        "private_key",
+    ]
+    for key in prohibited_keys:
+        with pytest.raises(ValidationError) as exc_info:
+            ContractV1Field(
+                field_id="f1",
+                label="Full Name",
+                field_type="text",
+                metadata={key: "some_untrusted_data"},
+            )
+        assert f"Prohibited sensitive or DOM key '{key}'" in str(exc_info.value)
+
+
+def test_contract_v1_field_nested_prohibited_metadata_rejected():
+    """Nested dictionaries and lists inside metadata are recursively checked and rejected."""
+    # Nested dict
+    with pytest.raises(ValidationError) as exc_info:
+        ContractV1Field(
+            field_id="f1",
+            label="Full Name",
+            field_type="text",
+            metadata={"dom": {"selector": "#applicant_name"}},
+        )
+    assert "selector" in str(exc_info.value)
+
+    # Nested list
+    with pytest.raises(ValidationError) as exc_info:
+        ContractV1Field(
+            field_id="f1",
+            label="Full Name",
+            field_type="text",
+            metadata={"config": [{"raw_id": "txt_01"}]},
+        )
+    assert "raw_id" in str(exc_info.value)
+
+
+def test_contract_v1_request_duplicate_field_id_rejected():
+    """Duplicate field_id across fields in a request is rejected."""
+    with pytest.raises(ValidationError) as exc_info:
+        ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(field_id="f_dup", label="Name 1", field_type="text"),
+                ContractV1Field(field_id="f_dup", label="Name 2", field_type="text"),
+            ],
+            user_values=[],
+        )
+    assert "Duplicate field_id 'f_dup'" in str(exc_info.value)
+
+
+def test_contract_v1_request_duplicate_value_ref_rejected():
+    """Duplicate value_ref across user_values in a request is rejected."""
+    with pytest.raises(ValidationError) as exc_info:
+        ContractV1MappingRequest(
+            fields=[ContractV1Field(field_id="f1", label="Name", field_type="text")],
+            user_values=[
+                UserValueDescriptor(value_ref="v_dup", source_label="Profile Name"),
+                UserValueDescriptor(value_ref="v_dup", source_label="Aadhaar Name"),
+            ],
+        )
+    assert "Duplicate value_ref 'v_dup'" in str(exc_info.value)
+
+
+def test_contract_v1_request_duplicate_option_ref_within_field_rejected():
+    """Duplicate option_ref within the same field is rejected."""
+    with pytest.raises(ValidationError) as exc_info:
+        ContractV1MappingRequest(
+            fields=[
+                ContractV1Field(
+                    field_id="f_gender",
+                    label="Gender",
+                    field_type="select",
+                    options=[
+                        ContractV1Option(option_ref="opt_same", label="Male"),
+                        ContractV1Option(option_ref="opt_same", label="Female"),
+                    ],
+                )
+            ],
+            user_values=[],
+        )
+    assert "Duplicate option_ref 'opt_same'" in str(exc_info.value)
+
+
+def test_contract_v1_request_distinct_option_refs_across_fields_accepted():
+    """Distinct option references across different fields are accepted."""
+    req = ContractV1MappingRequest(
+        fields=[
+            ContractV1Field(
+                field_id="f1",
+                label="Choice 1",
+                field_type="select",
+                options=[ContractV1Option(option_ref="opt_yes", label="Yes")],
+            ),
+            ContractV1Field(
+                field_id="f2",
+                label="Choice 2",
+                field_type="select",
+                options=[ContractV1Option(option_ref="opt_yes_2", label="Yes")],
+            ),
+        ],
+        user_values=[],
+    )
+    assert len(req.fields) == 2
+
+
 
 

@@ -29,7 +29,8 @@ Playwright & FormFiller Integration Rules (Member 3 Compatibility):
 """
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Set
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -361,18 +362,28 @@ class FieldMappingStatus(str, Enum):
     """
     Distinguishes the state of an individual form field mapping.
 
-    Values:
+    Legacy values:
       - 'suggested': High-confidence mapping for a FormFiller-supported control ready to execute.
       - 'missing': Mandatory form field lacks citizen information and must be asked via voice.
       - 'ambiguous': Conflicting candidate values or uncertain mapping requiring citizen clarification.
       - 'manual_handling': Unsupported control (e.g. radio group, multi-select) or unidentified field
         that cannot be reliably filled by FormFiller and must be handled manually or clarified with citizen.
+
+    Contract V1 canonical values:
+      - 'mapped': Field is mapped to a safe user_value reference or option reference.
+      - 'missing_value': Required or optional field has no corresponding user_value descriptor.
+      - 'unsupported': Control type is unsupported by the automation client or requires manual action.
     """
 
     SUGGESTED = "suggested"
     MISSING = "missing"
     AMBIGUOUS = "ambiguous"
     MANUAL_HANDLING = "manual_handling"
+
+    # Contract V1 canonical statuses (kept distinct, not silently equated)
+    MAPPED = "mapped"
+    MISSING_VALUE = "missing_value"
+    UNSUPPORTED = "unsupported"
 
 
 class SelectOption(BaseModel):
@@ -582,6 +593,14 @@ class FormFieldMapping(BaseModel):
         default=None,
         description="Synchronized backward-compatible alias for target_field.",
     )
+    value_ref: Optional[str] = Field(
+        default=None,
+        description="Opaque reference to the user value descriptor under Contract V1.",
+    )
+    option_ref: Optional[str] = Field(
+        default=None,
+        description="Opaque reference to the selected dropdown/choice option under Contract V1.",
+    )
 
     @field_validator("target_field")
     @classmethod
@@ -631,24 +650,31 @@ class FormFieldMapping(BaseModel):
     @model_validator(mode="after")
     def validate_target_field_and_form_filler_support(self) -> "FormFieldMapping":
         """
-        1. Ensure target_field is present and non-empty for suggested, missing, and ambiguous mappings.
-           It is allowed to be None ONLY for manual_handling mappings where no identifier exists.
+        1. Ensure target_field is present and non-empty for suggested, mapped, missing,
+           missing_value, and ambiguous mappings.
+           It is allowed to be None ONLY for manual_handling and unsupported mappings where no identifier exists.
         2. Ensure unsupported controls (e.g. radio, select-multiple) are never marked
-           as ready-to-execute 'suggested' mappings.
+           as ready-to-execute 'suggested' or 'mapped' mappings.
         """
-        # Rule 1: target_field is mandatory for suggested, missing, and ambiguous mappings
-        if self.status in (FieldMappingStatus.SUGGESTED, FieldMappingStatus.MISSING, FieldMappingStatus.AMBIGUOUS):
+        # Rule 1: target_field is mandatory for suggested, mapped, missing, missing_value, and ambiguous mappings
+        if self.status in (
+            FieldMappingStatus.SUGGESTED,
+            FieldMappingStatus.MAPPED,
+            FieldMappingStatus.MISSING,
+            FieldMappingStatus.MISSING_VALUE,
+            FieldMappingStatus.AMBIGUOUS,
+        ):
             if not self.target_field or not self.target_field.strip():
                 raise ValueError(
                     f"target_field is mandatory and cannot be None or empty for '{self.status.value}' mappings."
                 )
 
-        # Rule 2: Unsupported controls cannot be suggested
+        # Rule 2: Unsupported controls cannot be suggested or mapped
         if self.field_type and self.field_type.lower().strip() in UNSUPPORTED_FORM_FILLER_TYPES:
-            if self.status == FieldMappingStatus.SUGGESTED:
+            if self.status in (FieldMappingStatus.SUGGESTED, FieldMappingStatus.MAPPED):
                 raise ValueError(
                     f"Field type '{self.field_type}' is not supported by FormFiller for automated "
-                    f"execution. It must be flagged as 'manual_handling' or 'ambiguous'."
+                    f"execution. It must be flagged as 'manual_handling', 'unsupported', or 'ambiguous'."
                 )
         return self
 
@@ -892,13 +918,13 @@ class FormMappingResponse(BaseModel):
         )
         if self.all_mappings and not has_categorized:
             for m in self.all_mappings:
-                if m.status == FieldMappingStatus.SUGGESTED:
+                if m.status in (FieldMappingStatus.SUGGESTED, FieldMappingStatus.MAPPED):
                     self.suggested_mappings.append(m)
-                elif m.status == FieldMappingStatus.MISSING:
+                elif m.status in (FieldMappingStatus.MISSING, FieldMappingStatus.MISSING_VALUE):
                     self.missing_fields.append(m)
                 elif m.status == FieldMappingStatus.AMBIGUOUS:
                     self.ambiguous_mappings.append(m)
-                elif m.status == FieldMappingStatus.MANUAL_HANDLING:
+                elif m.status in (FieldMappingStatus.MANUAL_HANDLING, FieldMappingStatus.UNSUPPORTED):
                     self.manual_handling.append(m)
         elif has_categorized and not self.all_mappings:
             self.all_mappings = (
@@ -1115,6 +1141,364 @@ class FormMappingResponse(BaseModel):
                 "error_message": None,
             }
         }
+    )
+
+
+
+# ==============================================================================
+# 3b. M3/M4 Contract V1 Schemas (Reference-Based, Zero Raw Citizen Data)
+# ==============================================================================
+
+class ContractV1Option(BaseModel):
+    """
+    Contract V1 structured dropdown or radio option.
+    Uses opaque option references rather than raw DOM option values.
+    Does NOT require or expose actual HTML option values.
+    """
+
+    option_ref: str = Field(
+        description="Opaque M3-generated option reference (e.g. 'opt_01', 'opt_female').",
+    )
+    label: str = Field(
+        description="Safe visible label text of the option (e.g. 'Female', 'Male').",
+    )
+
+    @field_validator("option_ref", "label")
+    @classmethod
+    def validate_non_empty(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("option_ref and label must not be empty or whitespace.")
+        return v.strip()
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "option_ref": "opt_female",
+                "label": "Female",
+            }
+        },
+    )
+
+
+class FieldValidationMetadata(BaseModel):
+    """
+    Safe backend-computed validation metadata for Contract V1 fields.
+    Does NOT contain actual citizen values, DOM selectors, or raw credentials.
+    """
+
+    date_format: Optional[str] = Field(
+        default=None,
+        description="Safe date format pattern hint (e.g. 'YYYY-MM-DD').",
+    )
+    allowed_option_refs: Optional[List[str]] = Field(
+        default=None,
+        description="List of allowed opaque option references for select/radio fields.",
+    )
+    min_length: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Minimum character length constraint (must be >= 0).",
+    )
+    max_length: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Maximum character length constraint (must be >= 0).",
+    )
+    pattern: Optional[str] = Field(
+        default=None,
+        description="Safe regex format pattern constraint (e.g. '^[0-9]{10}$').",
+    )
+    requires_confirmation: bool = Field(
+        default=False,
+        description="Whether explicit user confirmation is required for this field.",
+    )
+    manual_handling: bool = Field(
+        default=False,
+        description="Whether this field is pre-flagged by M3 for manual handling.",
+    )
+
+    @field_validator("allowed_option_refs")
+    @classmethod
+    def validate_allowed_option_refs(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is not None:
+            cleaned = []
+            for item in v:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("Option references in allowed_option_refs must be non-empty strings.")
+                cleaned.append(item.strip())
+            return cleaned
+        return None
+
+    @model_validator(mode="after")
+    def validate_min_max_length(self) -> "FieldValidationMetadata":
+        if self.min_length is not None and self.max_length is not None:
+            if self.min_length > self.max_length:
+                raise ValueError(
+                    f"min_length ({self.min_length}) cannot be greater than max_length ({self.max_length})."
+                )
+        return self
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "date_format": "YYYY-MM-DD",
+                "min_length": 2,
+                "max_length": 100,
+                "allowed_option_refs": ["opt_01", "opt_02"],
+                "requires_confirmation": False,
+                "manual_handling": False,
+            }
+        },
+    )
+
+
+class UserValueDescriptor(BaseModel):
+    """
+    Contract V1 descriptor for available citizen information.
+    Contains ONLY opaque references and safe semantic source labels.
+    STRICTLY FORBIDS actual citizen values or credential attributes.
+    """
+
+    value_ref: str = Field(
+        description="Opaque M3-generated user value reference (e.g. 'val_01', 'ref_name').",
+    )
+    source_label: str = Field(
+        description="Safe descriptive label of the data source (e.g. 'Profile Full Name', 'Aadhaar Card').",
+    )
+    data_type: Optional[str] = Field(
+        default=None,
+        description="Optional semantic data type (e.g. 'text', 'date', 'select', 'number').",
+    )
+
+    @field_validator("value_ref", "source_label")
+    @classmethod
+    def validate_non_empty(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("value_ref and source_label must not be empty or whitespace.")
+        return v.strip()
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "value_ref": "val_01",
+                "source_label": "Profile Full Name",
+                "data_type": "text",
+            }
+        },
+    )
+
+
+class MappingContext(BaseModel):
+    """
+    Contract V1 safe operational context for form-field mapping.
+    Contains no user identity, credentials, or personal information.
+    """
+
+    task_type: Optional[str] = Field(
+        default=None,
+        description="Type of task or service being requested (e.g. 'scholarship_application').",
+    )
+    language: SupportedLanguage = Field(
+        default=SupportedLanguage.EN,
+        description="Regional language context ('en', 'hi', 'kn').",
+    )
+    form_category: Optional[str] = Field(
+        default=None,
+        description="High-level category of the portal form (e.g. 'education', 'social_welfare').",
+    )
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def parse_language(cls, v: Any) -> SupportedLanguage:
+        return SupportedLanguage.normalize(v)
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "task_type": "scholarship_application",
+                "language": "en",
+                "form_category": "education",
+            }
+        },
+    )
+
+
+_PROHIBITED_METADATA_KEY_PATTERN = re.compile(
+    r"^(selector|xpath|css_selector|raw_selector|raw_id|raw_name|"
+    r"html_id|html_name|dom_id|dom_name|value|raw_value|citizen_value|"
+    r"actual_value|password|passwd|otp|token|auth_token|secret|"
+    r"credential|credentials|private_key)$",
+    re.IGNORECASE,
+)
+
+
+def _validate_safe_metadata_recursive(data: Any, path: str = "metadata") -> None:
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if not isinstance(k, str):
+                continue
+            clean_k = k.strip().lower()
+            if _PROHIBITED_METADATA_KEY_PATTERN.match(clean_k):
+                raise ValueError(
+                    f"Prohibited sensitive or DOM key '{k}' detected in field metadata at '{path}'."
+                )
+            _validate_safe_metadata_recursive(v, f"{path}.{k}")
+    elif isinstance(data, (list, tuple)):
+        for idx, item in enumerate(data):
+            _validate_safe_metadata_recursive(item, f"{path}[{idx}]")
+
+
+class ContractV1Field(BaseModel):
+    """
+    Contract V1 representation of a form field candidate supplied by Member 3.
+    Contains opaque field references, safe display labels, and safe metadata.
+    Does NOT contain DOM selectors, raw DOM identifiers, or citizen values.
+    """
+
+    field_id: str = Field(
+        description="Opaque M3-generated field identifier (e.g. 'field_01', 'f_name').",
+    )
+    label: str = Field(
+        description="Safe visible display label of the field (e.g. 'Applicant Name').",
+    )
+    field_type: str = Field(
+        default="text",
+        description="HTML control type (e.g. 'text', 'date', 'select', 'checkbox', 'textarea').",
+    )
+    required: bool = Field(
+        default=False,
+        description="Whether this field is mandatory for form submission.",
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional safe non-citizen field metadata.",
+    )
+    validation: Optional[FieldValidationMetadata] = Field(
+        default=None,
+        description="Optional backend-computed safe validation constraints.",
+    )
+    options: Optional[List[ContractV1Option]] = Field(
+        default=None,
+        description="Optional list of safe choice options for select or radio controls.",
+    )
+
+    @field_validator("field_id", "label", "field_type")
+    @classmethod
+    def validate_non_empty(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Field properties (field_id, label, field_type) must not be empty or whitespace.")
+        return v.strip()
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_metadata_safety(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if v is not None:
+            _validate_safe_metadata_recursive(v)
+        return v
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "field_id": "field_name",
+                "label": "Full Name",
+                "field_type": "text",
+                "required": True,
+                "metadata": None,
+                "validation": None,
+                "options": None,
+            }
+        },
+    )
+
+
+class ContractV1MappingRequest(BaseModel):
+    """
+    Contract V1 request payload for M3 → M4 form field mapping.
+    Contains ONLY safe opaque references, descriptors, and context.
+    Strictly forbids raw citizen values and DOM selectors.
+    """
+
+    fields: List[ContractV1Field] = Field(
+        default_factory=list,
+        description="List of safe field candidates extracted by Member 3.",
+    )
+    user_values: List[UserValueDescriptor] = Field(
+        default_factory=list,
+        description="List of available user information descriptors (refs only, no values).",
+    )
+    context: Optional[MappingContext] = Field(
+        default=None,
+        description="Optional safe operational and language context.",
+    )
+
+    @model_validator(mode="after")
+    def validate_reference_uniqueness(self) -> "ContractV1MappingRequest":
+        seen_field_ids: Set[str] = set()
+        for field in self.fields:
+            fid = field.field_id.strip() if field.field_id else ""
+            if not fid:
+                raise ValueError("field_id must not be empty.")
+            if fid in seen_field_ids:
+                raise ValueError(f"Duplicate field_id '{fid}' detected across request fields.")
+            seen_field_ids.add(fid)
+
+            if field.options:
+                seen_opt_refs: Set[str] = set()
+                for opt in field.options:
+                    oref = opt.option_ref.strip() if opt.option_ref else ""
+                    if not oref:
+                        raise ValueError("option_ref must not be empty.")
+                    if oref in seen_opt_refs:
+                        raise ValueError(
+                            f"Duplicate option_ref '{oref}' detected in options for field '{fid}'."
+                        )
+                    seen_opt_refs.add(oref)
+
+        seen_value_refs: Set[str] = set()
+        for uv in self.user_values:
+            vref = uv.value_ref.strip() if uv.value_ref else ""
+            if not vref:
+                raise ValueError("value_ref must not be empty.")
+            if vref in seen_value_refs:
+                raise ValueError(f"Duplicate value_ref '{vref}' detected across user_values.")
+            seen_value_refs.add(vref)
+
+        return self
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        json_schema_extra={
+            "example": {
+                "fields": [
+                    {
+                        "field_id": "f1",
+                        "label": "Applicant Name",
+                        "field_type": "text",
+                        "required": True,
+                    }
+                ],
+                "user_values": [
+                    {
+                        "value_ref": "v1",
+                        "source_label": "Profile Full Name",
+                        "data_type": "text",
+                    }
+                ],
+                "context": {
+                    "task_type": "scholarship_application",
+                    "language": "en",
+                    "form_category": "education",
+                },
+            }
+        },
     )
 
 
