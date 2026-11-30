@@ -106,6 +106,20 @@ class DOMExtractor:
                         }))
                         : [];
 
+                    // These are HTML constraint attributes, never live field values.
+                    const constraints = {};
+                    for (const [attribute, key] of [
+                        ["min", "min"],
+                        ["max", "max"],
+                        ["step", "step"],
+                        ["minlength", "min_length"],
+                        ["maxlength", "max_length"],
+                        ["pattern", "pattern"]
+                    ]) {
+                        const constraint = element.getAttribute(attribute);
+                        if (constraint !== null) constraints[key] = constraint;
+                    }
+
                     return [{
                         id: element.id || null,
                         name: element.getAttribute("name"),
@@ -121,7 +135,8 @@ class DOMExtractor:
                         read_only: Boolean(element.readOnly),
                         multiple: tag === "select" && Boolean(element.multiple),
                         selector: cssPath(element),
-                        options: options
+                        options: options,
+                        constraints: constraints
                     }];
                 });
             }"""

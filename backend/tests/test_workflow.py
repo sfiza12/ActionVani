@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -383,7 +384,15 @@ def test_router_user_text_submit_rejects_credential_keys():
 
 def test_orchestrator_lifecycle_and_form_workflow():
     async def scenario():
-        orch = WorkflowOrchestrator("test-orch-session", demo_mode=True, headless=True)
+        citizen_data = {
+            "name": "Fiza Salman",
+            "dob": "2006-03-15",
+            "gender": "female",
+            "agreement": True,
+        }
+        store = InMemorySessionStore()
+        session = await store.create_session(application_draft=citizen_data)
+        orch = WorkflowOrchestrator(session.session_id, demo_mode=True, headless=True)
         try:
             # 1. Navigate to demo form
             nav_res = await orch.navigate(_DEMO_FORM_PATH.as_uri())
@@ -403,32 +412,125 @@ def test_orchestrator_lifecycle_and_form_workflow():
             # 3. AI mapping
             from app.workflow_router import _DemoResponseSchema, _make_fallback_reasoning
 
-            citizen_data = {
-                "name": "Fiza Salman",
-                "dob": "2006-03-15",
-                "gender": "female",
-                "agreement": True,
-            }
-            reasoning_fn = _make_fallback_reasoning(citizen_data)
-            ai_res = await orch.ai_map(citizen_data, reasoning_fn, response_model=_DemoResponseSchema)
+            reasoning_fn = _make_fallback_reasoning()
+            ai_res = await orch.ai_map(
+                citizen_data,
+                reasoning_fn,
+                response_model=_DemoResponseSchema,
+                request_id="workflow-test-map",
+                draft_revision=0,
+            )
             assert ai_res["status"] in ("ok", "partial")
-            assert "name" in ai_res["values"]
+            assert "values" not in ai_res
+            assert ai_res["response"] is not None
 
             # 4. Fill form
-            fill_res = await orch.fill(ai_res["values"])
+            fill_res = await orch.fill(draft_revision=0)
             assert fill_res["success"] is True
 
             # 5. Validate form
-            val_res = await orch.validate(ai_res["values"])
+            val_res = await orch.validate(draft_revision=0)
             assert val_res["required_valid"] is True
             assert val_res["native_valid"] is True
 
-            # 6. Submit (simulate confirmed submission)
-            sub_res = await orch.submit()
+            # Consent is never inferred from the draft boolean or filled by AI.
+            unchecked = await orch._run_on_executor(
+                lambda: orch._ensure_browser().locator("#agreement").is_checked()
+            )
+            assert unchecked is False
+
+            # A direct call has no authority. Only the store can issue the
+            # one-use capability after the confirmation token is consumed.
+            denied = await orch.submit()
+            assert denied["success"] is False
+            assert denied["error_code"] == "submission_not_authorized"
+            forged = await orch.submit(object())
+            assert forged["success"] is False
+            assert forged["error_code"] == "submission_not_authorized"
+
+            snapshot = await orch.capture_confirmation_state(draft_revision=session.draft_revision)
+            assert snapshot["success"] is True
+            pending = await store.create_pending_confirmation(
+                session.session_id, expected_revision=session.revision
+            )
+            _, authorization = await store.consume_pending_confirmation_for_submission(
+                session.session_id,
+                confirmation_id=pending.pending_confirmation.confirmation_id,
+                expected_draft_revision=session.draft_revision,
+            )
+            sub_res = await orch.submit(authorization)
             assert sub_res["success"] is True
             assert sub_res["outcome"] == "submitted"
             assert "Registration submitted successfully!" in sub_res["portal_message"]
             assert sub_res["reference"] is None
+        finally:
+            await orch.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_orchestrator_rejects_missing_and_forged_submission_authorization():
+    async def scenario():
+        orch = WorkflowOrchestrator("direct-submit-denial", demo_mode=True, headless=True)
+        try:
+            missing = await orch.submit()
+            forged = await orch.submit(object())
+            assert missing["success"] is False
+            assert missing["error_code"] == "submission_not_authorized"
+            assert forged["success"] is False
+            assert forged["error_code"] == "submission_not_authorized"
+            assert orch._browser_manager is None
+        finally:
+            await orch.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_browser_state_change_after_review_blocks_submission():
+    async def scenario():
+        store = InMemorySessionStore()
+        draft = {"name": "Alice Sentinel", "dob": "2000-02-03"}
+        session = await store.create_session(application_draft=draft)
+        orch = WorkflowOrchestrator(session.session_id, demo_mode=True, headless=True)
+        try:
+            assert (await orch.navigate(_DEMO_FORM_PATH.as_uri()))["success"] is True
+            assert (await orch.extract())["success"] is True
+            from app.workflow_router import _DemoResponseSchema, _make_fallback_reasoning
+
+            mapped = await orch.ai_map(
+                draft,
+                _make_fallback_reasoning(),
+                response_model=_DemoResponseSchema,
+                request_id="state-change-review",
+                draft_revision=session.draft_revision,
+            )
+            assert mapped["ready_for_review"] is True
+            assert (await orch.fill(draft_revision=session.draft_revision))["success"] is True
+            assert (await orch.validate(draft_revision=session.draft_revision))["valid"] is True
+            assert (await orch.capture_confirmation_state(
+                draft_revision=session.draft_revision
+            ))["success"] is True
+
+            waiting = await store.create_pending_confirmation(
+                session.session_id, expected_revision=session.revision
+            )
+            _, authorization = await store.consume_pending_confirmation_for_submission(
+                session.session_id,
+                confirmation_id=waiting.pending_confirmation.confirmation_id,
+                expected_draft_revision=session.draft_revision,
+            )
+            await orch._run_on_executor(
+                lambda: orch._ensure_browser().locator("#name").fill("Changed after review")
+            )
+
+            denied = await orch.submit(authorization)
+            assert denied["success"] is False
+            assert denied["error_code"] == "submission_state_changed"
+            assert "Alice Sentinel" not in str(denied)
+            result_text = await orch._run_on_executor(
+                lambda: orch._ensure_browser().locator("#result").inner_text()
+            )
+            assert result_text == ""
         finally:
             await orch.shutdown()
 
@@ -451,7 +553,7 @@ def test_orchestrator_rejects_submission_outside_demo_mode():
         orch = WorkflowOrchestrator("test-live-session", demo_mode=False, headless=True)
         result = await orch.submit()
         assert result["success"] is False
-        assert result["error_code"] == "submission_not_supported"
+        assert result["error_code"] == "submission_not_authorized"
         assert "reference" not in result
         await orch.shutdown()
 
@@ -471,9 +573,68 @@ def test_demo_submission_permission_is_bound_to_exact_approved_url():
         orch = WorkflowOrchestrator("test-unapproved-demo-session", demo_mode=True)
         result = await orch.submit()
         assert result["success"] is False
-        assert result["error_code"] == "submission_not_supported"
+        assert result["error_code"] == "submission_not_authorized"
         assert "reference" not in result
         await orch.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_orchestrator_rejects_all_local_navigation_outside_demo_fixture(tmp_path):
+    other_file = tmp_path / "other.html"
+    other_file.write_text("<html><body>other</body></html>", encoding="utf-8")
+
+    async def scenario():
+        orch = WorkflowOrchestrator("test-local-navigation-denial", demo_mode=True, headless=True)
+        result = await orch.navigate(other_file.resolve().as_uri())
+        assert result["success"] is False
+        assert result["error_code"] == "navigation_not_allowed"
+        await orch.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_orchestrator_rejects_local_navigation_in_non_demo_mode():
+    async def scenario():
+        orch = WorkflowOrchestrator("test-live-local-navigation", demo_mode=False, headless=True)
+        result = await orch.navigate(_DEMO_FORM_PATH.resolve().as_uri())
+        assert result["success"] is False
+        assert result["error_code"] == "navigation_not_allowed"
+        await orch.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_orchestrator_rejects_demo_mode_conflict_for_existing_session():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session()
+        session_id = session.session_id
+        existing = get_or_create_orchestrator(
+            session_id,
+            demo_mode=False,
+            headless=True,
+        )
+        router = WorkflowRouter(store)
+        envelope = SessionEnvelope.model_validate(
+            _envelope(
+                "form.navigate",
+                session_id,
+                "conflicting-demo-mode",
+                {"url": _DEMO_FORM_PATH.as_uri()},
+            )
+        )
+
+        assert get_or_create_orchestrator(
+            session_id,
+            demo_mode=False,
+            headless=True,
+        ) is existing
+        response = await router.handle_envelope(None, envelope)
+
+        assert response["event"] == "error"
+        assert response["data"]["code"] == "session_configuration_conflict"
+        await close_orchestrator(session_id)
 
     asyncio.run(scenario())
 
@@ -511,11 +672,11 @@ def test_form_fill_ready_for_review_requires_successful_browser_validation(monke
                 return {
                     "status": "ok",
                     "ready_for_review": True,
-                    "values": {"name": "Fiza", "agreement": True},
+                    "response": {"suggested_mappings": []},
                     "issues": [],
                 }
 
-            async def fill(self, values):
+            async def fill(self, *, draft_revision):
                 return {
                     "success": True,
                     "results": [
@@ -524,20 +685,18 @@ def test_form_fill_ready_for_review_requires_successful_browser_validation(monke
                     ],
                 }
 
-            async def validate(self, values):
+            async def validate(self, *, draft_revision):
                 return {
                     "valid": validate_valid,
                     "native_valid": validate_valid,
                     "required_valid": validate_valid,
                 }
 
+            async def capture_confirmation_state(self, *, draft_revision):
+                return {"success": True}
+
         import app.workflow_router as workflow_router_module
 
-        monkeypatch.setattr(
-            workflow_router_module,
-            "_MEMBER4_AI_AVAILABLE",
-            False,
-        )
         monkeypatch.setattr(
             workflow_router_module,
             "get_or_create_orchestrator",
@@ -565,6 +724,164 @@ def test_form_fill_ready_for_review_requires_successful_browser_validation(monke
     assert failed["data"]["ready_for_review"] is False
     assert failed["data"]["validation_ok"] is False
     assert "confirmation_id" not in failed["data"]
+
+
+def test_websocket_extraction_response_filters_dom_identifiers_and_values(monkeypatch):
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(
+            application_draft={"name": "Alice Privacy Sentinel"}
+        )
+
+        class FakeOrchestrator:
+            async def extract(self):
+                return {
+                    "success": True,
+                    "fields": [{
+                        "id": "dom-id-private-7788",
+                        "name": "private-name-key-8899",
+                        "selector": "input[name=private-name-key-8899]",
+                        "label": "Alice Privacy Sentinel private-name-key-8899",
+                        "type": "text",
+                        "required": True,
+                        "multiple": False,
+                        "options": [{
+                            "value": "option-value-private-9988",
+                            "label": "Label option-value-private-9988",
+                        }],
+                    }],
+                }
+
+        import app.workflow_router as workflow_router_module
+        monkeypatch.setattr(
+            workflow_router_module, "get_or_create_orchestrator", lambda *_a, **_k: FakeOrchestrator()
+        )
+        envelope = SessionEnvelope.model_validate(_envelope("form.extract", session.session_id, "req-safe-extract"))
+        response = await WorkflowRouter(store).handle_envelope(None, envelope)
+        serialized = json.dumps(response, ensure_ascii=False).casefold()
+        for term in (
+            "alice privacy sentinel", "dom-id-private-7788", "private-name-key-8899",
+            "option-value-private-9988", "input[name=",
+        ):
+            assert term not in serialized
+        assert response["event"] == "form.extract_result"
+        assert response["data"]["success"] is True
+        assert response["data"]["fields"][0]["type"] == "text"
+        assert set(response["data"]["fields"][0]) == {"label", "type", "required", "multiple"}
+
+    asyncio.run(scenario())
+
+
+def test_websocket_fill_and_validation_responses_expose_only_safe_summaries(monkeypatch):
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(
+            application_draft={"name": "Alice Private Value 12345"}
+        )
+
+        class FakeOrchestrator:
+            async def ai_map(self, **_kwargs):
+                return {
+                    "status": "ok", "ready_for_review": True,
+                    "issues": [{"code": "bad", "message": "Alice Private Value 12345"}],
+                }
+
+            async def fill(self, *, draft_revision):
+                return {"success": True, "results": [{
+                    "field": "private-dom-name-1111",
+                    "selector": "#private-dom-name-1111",
+                    "status": "filled", "verified": True,
+                    "message": "Alice Private Value 12345",
+                }]}
+
+            async def validate(self, *, draft_revision=None):
+                return {"valid": True, "native_valid": True, "required_valid": True,
+                        "values_match_requested": True}
+
+            async def capture_confirmation_state(self, *, draft_revision):
+                return {"success": True}
+
+        import app.workflow_router as workflow_router_module
+        monkeypatch.setattr(
+            workflow_router_module, "get_or_create_orchestrator", lambda *_a, **_k: FakeOrchestrator()
+        )
+        router = WorkflowRouter(store)
+        envelope = SessionEnvelope.model_validate(_envelope("form.fill", session.session_id, "req-safe-fill", {}))
+        fill_response = await router.handle_envelope(None, envelope)
+        serialized = json.dumps(fill_response, ensure_ascii=False).casefold()
+        assert "alice private value 12345" not in serialized
+        assert "private-dom-name-1111" not in serialized
+        assert "#private-dom" not in serialized
+        assert fill_response["event"] == "form.fill_result"
+        assert fill_response["data"]["ready_for_review"] is True
+        assert fill_response["data"]["validation_ok"] is True
+        assert fill_response["data"]["confirmation_id"]
+        assert fill_response["data"]["fill_results"][0]["field"] == "Form field 1"
+
+        class ValidationOrchestrator:
+            async def validate(self):
+                return {
+                    "valid": False,
+                    "native_valid": False,
+                    "required_valid": False,
+                    "values_match_requested": False,
+                    "fields": [{
+                        "id": "private-dom-id-2222", "name": "private-field-key-3333",
+                        "selector": "#private-dom-id-2222", "label": "Private Label",
+                        "valid": False, "required_missing": True,
+                        "inspection_succeeded": True, "inspection_status": "ok",
+                        "matches_requested": False, "message": "Alice Private Value 12345",
+                    }],
+                    "invalid_fields": [],
+                    "unmatched_requested_fields": [{
+                        "field": "private-field-key-3333", "status": "missing_field"
+                    }],
+                }
+
+        monkeypatch.setattr(
+            workflow_router_module, "get_or_create_orchestrator", lambda *_a, **_k: ValidationOrchestrator()
+        )
+        validation_response = await router.handle_envelope(
+            None,
+            SessionEnvelope.model_validate(_envelope("form.validate", session.session_id, "req-safe-validation", {})),
+        )
+        validation_json = json.dumps(validation_response, ensure_ascii=False).casefold()
+        assert "private-dom-id-2222" not in validation_json
+        assert "private-field-key-3333" not in validation_json
+        assert "alice private value 12345" not in validation_json
+
+    asyncio.run(scenario())
+
+
+def test_unexpected_exception_text_is_not_returned_or_logged(monkeypatch, caplog):
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session()
+
+        class RaisingOrchestrator:
+            async def navigate(self, _url):
+                raise RuntimeError(
+                    "Alice Private Exception Value selector=#private-selector "
+                    "url=https://private.example/secret"
+                )
+
+        import app.workflow_router as workflow_router_module
+        monkeypatch.setattr(
+            workflow_router_module, "get_or_create_orchestrator", lambda *_a, **_k: RaisingOrchestrator()
+        )
+        envelope = SessionEnvelope.model_validate(_envelope(
+            "form.navigate", session.session_id, "req-safe-error",
+            {"url": "https://private.example/secret"},
+        ))
+        response = await WorkflowRouter(store).handle_envelope(None, envelope)
+        serialized = json.dumps(response, ensure_ascii=False)
+        assert response["event"] == "error"
+        assert response["data"]["code"] == "workflow_error"
+        for term in ("Alice Private Exception Value", "private-selector", "private.example"):
+            assert term not in serialized
+            assert term not in caplog.text
+
+    asyncio.run(scenario())
 
 
 def test_missing_confirmation_id_is_rejected_before_confirmation():
@@ -685,7 +1002,7 @@ def test_submission_failure_consumes_token_and_blocks_replay(monkeypatch):
                     "validation": {"valid": True},
                 }
 
-            async def submit(self):
+            async def submit(self, authorization):
                 return {
                     "success": False,
                     "error_code": "submission_not_confirmed",
@@ -825,9 +1142,9 @@ def test_websocket_end_to_end_demonstration_workflow(monkeypatch):
             confirm_res = ws.receive_json()
             assert confirm_res["event"] == "form.confirm_result"
             assert confirm_res["data"]["outcome"] == "submitted"
-            assert "Registration submitted successfully!" in confirm_res["data"]["portal_message"]
+            assert confirm_res["data"]["portal_message"] == "The local demonstration form reported completion."
             assert confirm_res["data"]["reference"] is None
-            assert "DEMONSTRATION ONLY" in confirm_res["data"]["note"]
+            assert "No official receipt or reference" in confirm_res["data"]["note"]
 
             # Step 8: Duplicate confirmation attempt is rejected
             ws.send_json(_envelope(

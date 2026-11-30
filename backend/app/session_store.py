@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import secrets
+import threading
+import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -33,6 +35,63 @@ class SessionConflictError(SessionStoreError):
 
 Clock = Callable[[], datetime]
 DEFAULT_IDLE_TIMEOUT = timedelta(minutes=30)
+_SUBMISSION_AUTHORITY = object()
+
+
+class _SubmissionAuthorization:
+    """In-process one-use capability minted only after store token consumption."""
+
+    __slots__ = (
+        "_session_id", "_draft_revision", "_expires_at", "_clock", "_lock",
+        "_used", "_revoked", "__weakref__",
+    )
+
+    def __init__(
+        self,
+        authority: object,
+        *,
+        session_id: str,
+        draft_revision: int,
+        expires_at: datetime,
+        clock: Clock,
+    ) -> None:
+        if authority is not _SUBMISSION_AUTHORITY:
+            raise TypeError("Submission authorization is issued by the session store")
+        self._session_id = session_id
+        self._draft_revision = draft_revision
+        self._expires_at = expires_at
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._used = False
+        self._revoked = False
+
+    def matches(self, session_id: str, draft_revision: int) -> bool:
+        with self._lock:
+            return (
+                not self._used
+                and not self._revoked
+                and self._session_id == session_id
+                and self._draft_revision == draft_revision
+                and self._clock().astimezone(timezone.utc) < self._expires_at
+            )
+
+    def consume(self, session_id: str, draft_revision: int) -> bool:
+        """Atomically consume this capability for its original session/revision."""
+        with self._lock:
+            if (
+                self._used
+                or self._revoked
+                or self._session_id != session_id
+                or self._draft_revision != draft_revision
+                or self._clock().astimezone(timezone.utc) >= self._expires_at
+            ):
+                return False
+            self._used = True
+            return True
+
+    def revoke(self) -> None:
+        with self._lock:
+            self._revoked = True
 
 
 @dataclass
@@ -41,6 +100,9 @@ class _SessionEntry:
 
     state: SessionState
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    submission_authorizations: weakref.WeakSet[_SubmissionAuthorization] = field(
+        default_factory=weakref.WeakSet
+    )
 
 
 class InMemorySessionStore:
@@ -169,6 +231,8 @@ class InMemorySessionStore:
             )
             status_changed = status != old_state.status or pending != old_state.pending_confirmation
             state_changed = draft_changed or workflow_changed or status_changed
+            if state_changed:
+                self._revoke_submission_authorizations(entry)
 
             changes: dict[str, Any] = {
                 "application_draft": new_draft,
@@ -209,6 +273,9 @@ class InMemorySessionStore:
             if entry.state.status != SessionStatus.ACTIVE:
                 raise SessionConflictError("Session is not ready for confirmation.")
 
+            # A new review cycle supersedes any capability issued by an older
+            # confirmation for this session.
+            self._revoke_submission_authorizations(entry)
             pending = PendingConfirmation(
                 confirmation_id=secrets.token_urlsafe(24),
                 draft_revision=entry.state.draft_revision,
@@ -241,6 +308,39 @@ class InMemorySessionStore:
         On success the token is cleared and the session returns to ACTIVE.
         Raises SessionNotFoundError or SessionConflictError on any failure.
         """
+        state, _authorization = await self._consume_confirmation(
+            session_id,
+            confirmation_id=confirmation_id,
+            expected_draft_revision=expected_draft_revision,
+            issue_submission_authorization=False,
+        )
+        return state
+
+    async def consume_pending_confirmation_for_submission(
+        self,
+        session_id: str,
+        *,
+        confirmation_id: str,
+        expected_draft_revision: int | None = None,
+    ) -> tuple[SessionState, _SubmissionAuthorization]:
+        """Consume the user token and atomically mint a one-use submit capability."""
+        state, authorization = await self._consume_confirmation(
+            session_id,
+            confirmation_id=confirmation_id,
+            expected_draft_revision=expected_draft_revision,
+            issue_submission_authorization=True,
+        )
+        assert authorization is not None
+        return state, authorization
+
+    async def _consume_confirmation(
+        self,
+        session_id: str,
+        *,
+        confirmation_id: str,
+        expected_draft_revision: int | None,
+        issue_submission_authorization: bool,
+    ) -> tuple[SessionState, _SubmissionAuthorization | None]:
         entry = await self._find_entry(session_id)
         if entry is None:
             raise SessionNotFoundError("Session was not found or has expired.")
@@ -281,7 +381,17 @@ class InMemorySessionStore:
                 last_activity_at=now,
                 expires_at=now + self._idle_timeout,
             )
-            return self._copy_state(entry.state)
+            authorization = None
+            if issue_submission_authorization:
+                authorization = _SubmissionAuthorization(
+                    _SUBMISSION_AUTHORITY,
+                    session_id=session_id,
+                    draft_revision=pending.draft_revision,
+                    expires_at=entry.state.expires_at,
+                    clock=self._now,
+                )
+                entry.submission_authorizations.add(authorization)
+            return self._copy_state(entry.state), authorization
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete a session and its private lock; return False if not present."""
@@ -325,7 +435,14 @@ class InMemorySessionStore:
             if self._sessions.get(session_id) is not entry:
                 return False
             del self._sessions[session_id]
+            self._revoke_submission_authorizations(entry)
             return True
+
+    @staticmethod
+    def _revoke_submission_authorizations(entry: _SessionEntry) -> None:
+        for authorization in list(entry.submission_authorizations):
+            authorization.revoke()
+        entry.submission_authorizations.clear()
 
     def _now(self) -> datetime:
         value = self._clock()

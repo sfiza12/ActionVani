@@ -17,7 +17,10 @@ Event-name policy:
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
+import secrets
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import WebSocket
@@ -30,31 +33,29 @@ from app.session_store import (
     SessionNotFoundError,
     validate_application_draft,
 )
-from app.workflow_orchestrator import close_orchestrator, get_or_create_orchestrator
+from app.sensitive_data import contains_restricted_secret, is_sensitive_field_identifier
+from app.workflow_orchestrator import (
+    OrchestratorConfigurationError,
+    close_orchestrator,
+    get_or_create_orchestrator,
+    invalidate_orchestrator_ai_mapping,
+)
 
 logger = logging.getLogger("actionvani.workflow_router")
 
 # Local demo form.
-_DEMO_FORM_URI = Path(__file__).parent.parent / "test_form.html"
+_DEMO_FORM_URI = (Path(__file__).parent.parent / "test_form.html").resolve()
 
-# Try importing Member 4's official schemas and reasoning mock.
+# Import the response schema when present. The current Member 4 reasoner uses
+# the legacy fields/user_information call contract and cannot receive V1 refs.
 try:
     import sys
     _repo_root = str(Path(__file__).resolve().parents[2])
     if _repo_root not in sys.path:
         sys.path.insert(0, _repo_root)
     from backend.ai.common.schemas import FormMappingResponse as _OfficialFormMappingResponse
-    from backend.ai.reasoning.mock import process_form_fields as _official_process_form_fields
-    _MEMBER4_AI_AVAILABLE = True
 except ImportError:
     _OfficialFormMappingResponse = None
-    _official_process_form_fields = None
-    _MEMBER4_AI_AVAILABLE = False
-
-# Deterministic fallback reasoning function used when no real AI provider is
-# available.  It maps known test-form field names to the citizen information
-# supplied via user.text.submit.  This is NOT a real AI call.
-_FALLBACK_REASONING_ACTIVE = not _MEMBER4_AI_AVAILABLE
 
 
 class _DemoValidatedResponse:
@@ -95,94 +96,89 @@ class _DemoResponseSchema:
         return _DemoValidatedResponse(payload)
 
 
-def _make_fallback_reasoning(user_info: dict[str, Any]):
-    """Return a synchronous reasoning function that maps demo form fields deterministically."""
+def _make_fallback_reasoning():
+    """Return a small deterministic demo reasoner for the V1 reference request.
 
-    def _reason(fields: list[dict[str, Any]], safe_info: dict[str, Any]) -> Any:
-        """Deterministic demonstration mapping – not a real AI call.
+    It sees only opaque field/value/option references and descriptive labels.
+    This is a local demo fallback, not a replacement for Member 4's reasoner.
+    """
+    def _kind(text: str) -> str | None:
+        normalized = " ".join(str(text).casefold().replace("_", " ").split())
+        if any(word in normalized for word in (
+            "date of birth", "birth date", "birth information", " dob", "dob"
+        )):
+            return "date"
+        if "gender" in normalized or "sex" in normalized:
+            return "gender"
+        if any(word in normalized for word in ("agreement", "consent", "terms", "agree")):
+            return "agreement"
+        if "name" in normalized or "applicant details" in normalized:
+            return "name"
+        if normalized in {"dateofbirth", "birthdate"}:
+            return "date"
+        return None
 
-        Returns a dict matching the FormMappingResponse schema expected by
-        DOMAIAdapter.  Only name, dob, gender, and agreement are mapped; all
-        other fields go to manual_handling.
-        """
-        suggested = []
-        missing = []
-        manual = []
+    def _reason(request: dict[str, Any]) -> dict[str, Any]:
+        fields = request.get("fields", [])
+        user_values = request.get("user_values", [])
+        suggested: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
+        manual: list[dict[str, Any]] = []
+        value_by_kind: dict[str, list[dict[str, Any]]] = {}
+        for item in user_values:
+            kind = _kind(item.get("source_label", ""))
+            if kind:
+                value_by_kind.setdefault(kind, []).append(item)
 
-        field_map = {
-            (f.get("name") or f.get("id") or "").lower(): f
-            for f in fields
-        }
-
-        # Build reverse lookup: canonical_key -> token
-        for canonical in ("name", "dob", "gender", "agreement"):
-            if canonical in field_map:
-                f = field_map[canonical]
-                # Look for a matching token in safe_info
-                token = None
-                for key, tok in safe_info.items():
-                    if key.lower().replace("-", "_") in (canonical, canonical.replace("_", "")):
-                        token = tok
-                        break
-                if token is None:
-                    token = safe_info.get(canonical)
-
-                if token is not None:
-                    suggested.append({
-                        "target_field": canonical,
-                        "field_id": f.get("id") or canonical,
-                        "value": token,
-                        "status": "suggested",
-                        "field_type": f.get("type", "text"),
-                        "selector": f.get("selector"),
-                        "label": f.get("label"),
-                        "confidence": "high",
-                        "reasoning": f"Matched citizen field '{canonical}' to form field.",
-                        "clarification_prompt": None,
-                        "candidate_values": None,
+        for field_info in fields:
+            if not field_info.get("required") and field_info.get("field_type") not in {"select", "checkbox"}:
+                continue
+            kind = _kind(field_info.get("label", ""))
+            field_metadata = field_info.get("metadata", field_info.get("safe_metadata", {}))
+            if not isinstance(field_metadata, Mapping) or not field_metadata.get("supported"):
+                if field_info.get("required"):
+                    manual.append({
+                        "target_field": field_info["field_id"],
+                        "field_id": field_info["field_id"],
+                        "status": "manual_handling",
+                        "field_type": field_info.get("field_type", "text"),
                     })
-                else:
-                    missing.append({
-                        "target_field": canonical,
-                        "field_id": f.get("id") or canonical,
-                        "value": None,
-                        "status": "missing",
-                        "field_type": f.get("type", "text"),
-                        "selector": f.get("selector"),
-                        "label": f.get("label"),
-                        "confidence": None,
-                        "reasoning": f"No value provided for '{canonical}'.",
-                        "clarification_prompt": None,
-                        "candidate_values": None,
-                    })
-
-        # Everything else goes to manual_handling.
-        handled = {s["target_field"] for s in suggested} | {m["target_field"] for m in missing}
-        for f in fields:
-            fname = (f.get("name") or f.get("id") or "").lower()
-            if fname and fname not in handled:
-                manual.append({
-                    "target_field": fname,
-                    "field_id": f.get("id") or fname,
-                    "value": None,
-                    "status": "manual_handling",
-                    "field_type": f.get("type", "text"),
-                    "selector": f.get("selector"),
-                    "label": f.get("label"),
-                    "confidence": None,
-                    "reasoning": "No automated mapping available.",
-                    "clarification_prompt": None,
-                    "candidate_values": None,
+                continue
+            candidates = value_by_kind.get(kind, []) if kind else []
+            if len(candidates) == 1:
+                suggested.append({
+                    "target_field": field_info["field_id"],
+                    "field_id": field_info["field_id"],
+                    "value_ref": candidates[0]["value_ref"],
+                    "status": "suggested",
+                    "field_type": field_info.get("field_type", "text"),
+                })
+            elif field_info.get("required"):
+                missing.append({
+                    "target_field": field_info["field_id"],
+                    "field_id": field_info["field_id"],
+                    "status": "missing",
+                    "field_type": field_info.get("field_type", "text"),
                 })
 
-        ready = not missing and not manual
-        return {
-            "status": "ready" if ready else "pending",
+        # Manual controls are explicitly left for the user to review. Mapping
+        # readiness can be true with manual work; live browser validation still
+        # blocks confirmation until required controls are satisfied.
+        ready = not missing
+        categories = {
             "suggested_mappings": suggested,
             "missing_fields": missing,
             "ambiguous_mappings": [],
             "manual_handling": manual,
+        }
+        return {
+            "status": "success" if ready else "partial",
             "ready_for_review": ready,
+            **categories,
+            "all_mappings": [item for category in categories.values() for item in category],
+            "is_mock": True,
+            "processing_time_seconds": None,
+            "error_message": None,
         }
 
     return _reason
@@ -201,6 +197,206 @@ def _err(request_id: str, session_id: str, code: str, message: str) -> dict[str,
     }
 
 
+_LABEL_PII_PATTERNS = (
+    re.compile(r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b"),
+    re.compile(r"\b[6-9]\d{9}\b"),
+    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE),
+    re.compile(r"https?://\S+", re.IGNORECASE),
+)
+
+
+def _private_texts(value: Any) -> list[str]:
+    """Collect candidate private strings only for local response filtering."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, Mapping):
+        return [term for child in value.values() for term in _private_texts(child)]
+    if isinstance(value, (list, tuple)):
+        return [term for child in value for term in _private_texts(child)]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [str(value)]
+    return []
+
+
+def _neutral_client_label(index: int, protected: list[str]) -> str:
+    for label in (f"Form field {index + 1}", f"Control {index + 1}", f"Entry {index + 1}"):
+        if not any(len(term) >= 3 and term.casefold() in label.casefold() for term in protected):
+            return label
+    while True:
+        label = f"Control {secrets.token_urlsafe(8)}"
+        if not any(len(term) >= 3 and term.casefold() in label.casefold() for term in protected):
+            return label
+
+
+def _safe_client_label(value: Any, index: int, protected: list[str]) -> str:
+    fallback = _neutral_client_label(index, protected)
+    if not isinstance(value, str) or contains_restricted_secret(value):
+        return fallback
+    label = " ".join("".join(char for char in value if char.isprintable()).split())
+    if not label or any(pattern.search(label) for pattern in _LABEL_PII_PATTERNS):
+        return fallback
+    folded = label.casefold()
+    if any(term.casefold() in folded for term in protected if len(term) >= 2):
+        return fallback
+    return label[:120]
+
+
+def _safe_portal_title(value: Any, draft: Any) -> str:
+    title = _safe_client_label(value, 0, _private_texts(draft))
+    return "Portal" if title.startswith(("Form field ", "Control ", "Entry ")) else title
+
+
+def _safe_portal_message(_value: Any) -> str:
+    # Page-controlled result text is unnecessary to the mobile contract and can
+    # contain reflected personal data or diagnostics.
+    return "The local demonstration form reported completion."
+
+
+def _public_ai_issues(issues: Any) -> list[dict[str, str]]:
+    if not isinstance(issues, list) or not issues:
+        return []
+    return [{
+        "code": "mapping_needs_review",
+        "message": "One or more form fields need manual review.",
+    }]
+
+
+def _public_extracted_fields(fields: Any, draft: Any) -> list[dict[str, Any]]:
+    if not isinstance(fields, list):
+        return []
+    protected = _private_texts(draft)
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        protected.extend(
+            str(field[key]) for key in ("id", "name", "selector")
+            if field.get(key) is not None
+        )
+        options = field.get("options", [])
+        if isinstance(options, list):
+            protected.extend(
+                str(option["value"]) for option in options
+                if isinstance(option, dict) and option.get("value") is not None
+            )
+
+    allowed_types = {
+        "text", "date", "textarea", "select", "select-multiple", "checkbox",
+        "radio", "password", "file", "number", "email", "tel", "url", "other",
+    }
+    result: list[dict[str, Any]] = []
+    for index, field in enumerate(fields):
+        if not isinstance(field, dict):
+            continue
+        field_type = str(field.get("type", "other")).casefold()
+        result.append({
+            "label": (
+                _neutral_client_label(index, protected)
+                if is_sensitive_field_identifier(field.get("name"))
+                or is_sensitive_field_identifier(field.get("id"))
+                or is_sensitive_field_identifier(field.get("label"))
+                else _safe_client_label(field.get("label"), index, protected)
+            ),
+            "type": field_type if field_type in allowed_types else "other",
+            "required": bool(field.get("required")),
+            "multiple": bool(field.get("multiple")),
+        })
+    return result
+
+
+def _public_fill_results(results: Any) -> list[dict[str, Any]]:
+    if not isinstance(results, list):
+        return []
+    safe_statuses = {
+        "filled", "verification_failed", "missing_selector", "disabled", "read_only",
+        "invalid_value", "unsupported", "unsupported_option", "unsupported_multiple_select",
+        "disabled_option", "ambiguous_field", "missing_field", "conflicting_values", "fill_failed",
+    }
+    message_by_status = {
+        "filled": "The field was filled and verified.",
+        "verification_failed": "The field could not be verified.",
+        "disabled": "A disabled field needs manual handling.",
+        "read_only": "A read-only field needs manual handling.",
+        "unsupported": "This field needs manual handling.",
+        "unsupported_option": "The requested option is unavailable.",
+        "unsupported_multiple_select": "This multi-select field needs manual handling.",
+        "disabled_option": "The requested option is disabled.",
+        "ambiguous_field": "The field could not be uniquely identified.",
+        "missing_field": "The field could not be identified.",
+        "conflicting_values": "Conflicting information needs review.",
+        "fill_failed": "The browser could not fill this field.",
+        "missing_selector": "The field could not be safely located.",
+        "invalid_value": "The value is not valid for this field.",
+    }
+    safe: list[dict[str, Any]] = []
+    for index, item in enumerate(results):
+        if not isinstance(item, dict):
+            continue
+        status = item.get("status")
+        status = status if isinstance(status, str) and status in safe_statuses else "fill_failed"
+        safe.append({
+            "field": f"Form field {index + 1}",
+            "status": status,
+            "verified": bool(item.get("verified")),
+            "message": message_by_status.get(status, "The field needs review."),
+        })
+    return safe
+
+
+def _public_validation(result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return {"valid": False, "native_valid": False, "required_valid": False,
+                "values_match_requested": False, "fields": [], "invalid_fields": [],
+                "unmatched_requested_fields": []}
+
+    def safe_records(records: Any) -> list[dict[str, Any]]:
+        if not isinstance(records, list):
+            return []
+        output: list[dict[str, Any]] = []
+        for index, item in enumerate(records):
+            if not isinstance(item, dict):
+                continue
+            inspection = item.get("inspection_status")
+            inspection = (
+                inspection
+                if isinstance(inspection, str) and inspection in {"ok", "failed", "missing_selector"}
+                else "failed"
+            )
+            output.append({
+                "field": f"Form field {index + 1}",
+                "valid": bool(item.get("valid")),
+                "required_missing": item.get("required_missing") if isinstance(item.get("required_missing"), bool) else None,
+                "inspection_succeeded": bool(item.get("inspection_succeeded")),
+                "inspection_status": inspection,
+                "matches_requested": item.get("matches_requested") if isinstance(item.get("matches_requested"), bool) else None,
+                "message": None if item.get("valid") else "The field needs browser validation.",
+            })
+        return output
+
+    unmatched = result.get("unmatched_requested_fields", [])
+    safe_unmatched = []
+    if isinstance(unmatched, list):
+        for index, item in enumerate(unmatched):
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status")
+            if not isinstance(status, str) or status not in {"missing_field", "ambiguous_field", "conflicting_values"}:
+                status = "invalid_request"
+            safe_unmatched.append({"field": f"Requested value {index + 1}", "status": status})
+    return {
+        "valid": bool(result.get("valid")),
+        "native_valid": bool(result.get("native_valid")),
+        "required_valid": bool(result.get("required_valid")),
+        "values_match_requested": bool(result.get("values_match_requested")),
+        "fields": safe_records(result.get("fields")),
+        "invalid_fields": safe_records(result.get("invalid_fields")),
+        "unmatched_requested_fields": safe_unmatched,
+        "scope_note": (
+            "This checks required fields and native HTML constraints only; "
+            "it does not verify government-specific business rules."
+        ),
+    }
+
+
 class WorkflowRouter:
     """Route application events to the correct handler.
 
@@ -209,8 +405,16 @@ class WorkflowRouter:
     in the per-session WorkflowOrchestrator and InMemorySessionStore.
     """
 
-    def __init__(self, session_store: InMemorySessionStore) -> None:
+    def __init__(
+        self,
+        session_store: InMemorySessionStore,
+        *,
+        reasoning_function: Any = None,
+        response_model: Any = None,
+    ) -> None:
         self._store = session_store
+        self._reasoning_function = reasoning_function or _make_fallback_reasoning()
+        self._response_model = response_model or _OfficialFormMappingResponse or _DemoResponseSchema
         # In-memory mapping of session_id -> last submitted citizen information.
         # This avoids repeatedly patching the store when the same user data is
         # used across multiple workflow steps.
@@ -221,6 +425,29 @@ class WorkflowRouter:
         self._citizen_info.pop(sid, None)
 
     async def handle_envelope(
+        self, websocket: WebSocket, envelope: SessionEnvelope
+    ) -> dict[str, Any] | None:
+        """Return a stable public error if an internal handler unexpectedly fails."""
+        try:
+            return await self._dispatch_envelope(websocket, envelope)
+        except OrchestratorConfigurationError:
+            logger.warning("Workflow session configuration conflict.")
+            return _err(
+                envelope.request_id,
+                envelope.session_id,
+                "session_configuration_conflict",
+                "The active session configuration cannot be changed.",
+            )
+        except Exception as exc:
+            logger.warning("Workflow event failed (%s).", type(exc).__name__)
+            return _err(
+                envelope.request_id,
+                envelope.session_id,
+                "workflow_error",
+                "The requested workflow action could not be completed safely.",
+            )
+
+    async def _dispatch_envelope(
         self, websocket: WebSocket, envelope: SessionEnvelope
     ) -> dict[str, Any] | None:
         """Dispatch the envelope to the correct handler.
@@ -262,7 +489,7 @@ class WorkflowRouter:
             rid,
             sid,
             "unsupported_event",
-            f"Event '{event}' is not supported.",
+            "The requested event is not supported.",
         )
 
     # ------------------------------------------------------------------
@@ -314,8 +541,11 @@ class WorkflowRouter:
         # Validate the patch keys (credential check etc.)
         try:
             validated_patch = validate_application_draft(patch)
-        except ValueError as exc:
-            return _err(rid, sid, "invalid_draft", str(exc))
+        except ValueError:
+            return _err(
+                rid, sid, "invalid_draft",
+                "The submitted information contains unsupported or restricted data.",
+            )
 
         try:
             existing_state = await self._store.get_session(sid)
@@ -339,6 +569,8 @@ class WorkflowRouter:
         existing = dict(self._citizen_info.get(sid, {}))
         existing.update(validated_patch)
         self._citizen_info[sid] = existing
+        if draft_changed:
+            await invalidate_orchestrator_ai_mapping(sid)
 
         return _ok(rid, sid, "user.text.submit_result", {
             "revision": new_state.revision,
@@ -378,42 +610,53 @@ class WorkflowRouter:
         readiness = await orch.ready_for_submission()
         if not readiness.get("ready", False):
             return _err(
-                rid,
-                sid,
-                "not_ready_for_confirmation",
-                readiness.get("reason", "The form is not ready for confirmation."),
+                rid, sid, "not_ready_for_confirmation",
+                "The form is not ready for confirmation.",
             )
 
         try:
-            await self._store.consume_pending_confirmation(
+            _state, submission_authorization = await self._store.consume_pending_confirmation_for_submission(
                 sid,
                 confirmation_id=confirmation_id,
                 expected_draft_revision=expected_draft_revision,
             )
         except SessionNotFoundError:
             return _err(rid, sid, "session_not_found", "Session not found or expired.")
-        except SessionConflictError as exc:
-            return _err(rid, sid, "invalid_confirmation", str(exc))
+        except SessionConflictError:
+            return _err(rid, sid, "invalid_confirmation", "The confirmation is invalid or no longer current.")
 
-        # Token consumed – now submit via the orchestrator.
+        # The capability exists only after the matching, one-time user token is consumed.
         orch = get_or_create_orchestrator(sid)
-        result = await orch.submit()
+        result = await orch.submit(submission_authorization)
 
         if result.get("success"):
             return _ok(rid, sid, "form.confirm_result", {
                 "outcome": "submitted",
-                "reference": result.get("reference"),
-                "portal_message": result.get("portal_message"),
+                "reference": None,
+                "portal_message": _safe_portal_message(result.get("portal_message")),
                 "submission_id": result.get("submission_id"),
-                "note": result.get("note"),
+                "note": "Demonstration only. No official receipt or reference was generated.",
             })
+        public_code = result.get("error_code")
+        if not isinstance(public_code, str) or public_code not in {
+            "submission_state_changed", "submission_not_supported",
+            "submission_not_confirmed", "no_submit_button", "submit_error",
+        }:
+            public_code = "submit_error"
+        public_message = {
+            "submission_state_changed": "The form changed after review. Review it again before confirming.",
+            "submission_not_supported": "Automatic submission is limited to the approved local demo.",
+            "submission_not_confirmed": "The local demonstration did not confirm completion.",
+            "no_submit_button": "The local demonstration form could not be completed.",
+            "submit_error": "The local demonstration could not be completed.",
+        }[public_code]
         return {
             "event": "error",
             "session_id": sid,
             "request_id": rid,
             "data": {
-                "code": result.get("error_code", "submit_error"),
-                "message": result.get("error", "Submission failed."),
+                "code": public_code,
+                "message": public_message,
                 "retry_allowed": False,
                 "retry_action": "form.fill",
                 "replay_allowed": False,
@@ -440,25 +683,38 @@ class WorkflowRouter:
         result = await orch.navigate(url)
 
         if result.get("success"):
-            return _ok(rid, sid, "form.navigate_result", {**result, "_note": note})
+            state = await self._store.get_session(sid)
+            title = _safe_portal_title(result.get("title"), state.application_draft if state else {})
+            return _ok(rid, sid, "form.navigate_result", {
+                "success": True, "title": title, "_note": note,
+            })
         return _err(
             rid, sid,
-            result.get("error_code", "navigation_error"),
-            result.get("error", "Navigation failed."),
+            "navigation_error",
+            "The requested page could not be opened.",
         )
 
     async def _handle_form_extract(
         self, sid: str, rid: str, data: Any, note: str
     ) -> dict[str, Any]:
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
         orch = get_or_create_orchestrator(sid)
         result = await orch.extract()
 
         if result.get("success"):
-            return _ok(rid, sid, "form.extract_result", {**result, "_note": note})
+            public_fields = _public_extracted_fields(result.get("fields"), state.application_draft)
+            return _ok(rid, sid, "form.extract_result", {
+                "success": True,
+                "field_count": len(public_fields),
+                "fields": public_fields,
+                "_note": note,
+            })
         return _err(
             rid, sid,
-            result.get("error_code", "extraction_error"),
-            result.get("error", "Extraction failed."),
+            "extraction_error",
+            "The page fields could not be inspected.",
         )
 
     async def _handle_form_fill(
@@ -472,15 +728,12 @@ class WorkflowRouter:
         After this step the backend creates a pending confirmation automatically
         (via session.create_pending_confirmation).
         """
-        # 1. Get citizen information.
-        citizen_info = self._citizen_info.get(sid, {})
-        if not citizen_info:
-            # Try to load from store.
-            state = await self._store.get_session(sid)
-            if state is None:
-                return _err(rid, sid, "session_not_found", "Session not found or expired.")
-            citizen_info = dict(state.application_draft)
-            self._citizen_info[sid] = citizen_info
+        # Always read the authoritative draft and revision from the store.
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+        citizen_info = dict(state.application_draft)
+        self._citizen_info[sid] = citizen_info
 
         if not citizen_info:
             return _err(
@@ -490,31 +743,28 @@ class WorkflowRouter:
 
         orch = get_or_create_orchestrator(sid)
 
-        # 2. Run AI mapping using Member 4's reasoning module when available.
-        if _MEMBER4_AI_AVAILABLE and _official_process_form_fields is not None:
-            reasoning_fn = _official_process_form_fields
-            response_schema = _OfficialFormMappingResponse
-            ai_source_note = "Member 4 deterministic mock AI (backend.ai.reasoning.mock.process_form_fields)"
-        else:
-            reasoning_fn = _make_fallback_reasoning(citizen_info)
-            response_schema = _DemoResponseSchema
-            ai_source_note = "Fallback deterministic reasoning"
-
+        # 2. Run the request-scoped V1 reference contract. The current M4
+        # two-argument reasoner is intentionally not called until it supports it.
         ai_result = await orch.ai_map(
             user_information=citizen_info,
-            reasoning_function=reasoning_fn,
-            response_model=response_schema,
+            reasoning_function=self._reasoning_function,
+            response_model=self._response_model,
+            request_id=rid,
+            draft_revision=state.draft_revision,
+            task_type="form_filling",
         )
         ai_status = ai_result.get("status", "failed")
-        ai_values = ai_result.get("values", {})
+        if not isinstance(ai_status, str) or ai_status not in {"ok", "partial", "blocked", "failed"}:
+            ai_status = "failed"
 
-        # 3. Fill the form with validated AI values.
-        fill_result = await orch.fill(ai_values)
-        fill_success = fill_result.get("success", False)
+        # 3. Only the orchestrator's private, independently validated values
+        # can reach FormFiller. The router never receives those values.
+        fill_result = await orch.fill(draft_revision=state.draft_revision)
+        fill_success = bool(fill_result.get("success", False))
 
         # 4. Validate the filled form.
-        validate_result = await orch.validate(ai_values)
-        validate_ok = validate_result.get("valid", False)
+        validate_result = await orch.validate(draft_revision=state.draft_revision)
+        validate_ok = bool(validate_result.get("valid", False))
 
         # 5. Get session state for creating a pending confirmation.
         state = await self._store.get_session(sid)
@@ -523,13 +773,19 @@ class WorkflowRouter:
 
         ai_ready = bool(ai_result.get("ready_for_review", False))
         ready_for_review = ai_ready and fill_success and validate_ok
+        snapshot_result: dict[str, Any] = {"success": False}
+        if ready_for_review:
+            snapshot_result = await orch.capture_confirmation_state(
+                draft_revision=state.draft_revision
+            )
+            ready_for_review = bool(snapshot_result.get("success"))
 
         # 6. Create a pending confirmation token (backend-initiated).
         summary: dict[str, Any] = {
             "ai_status": ai_status,
-            "ai_issues": ai_result.get("issues", []),
+            "ai_issues": _public_ai_issues(ai_result.get("issues", [])),
             "fill_success": fill_success,
-            "fill_results": fill_result.get("results", []),
+            "fill_results": _public_fill_results(fill_result.get("results", [])),
             "validation_ok": validate_ok,
             "validation_summary": {
                 "native_valid": validate_result.get("native_valid"),
@@ -537,9 +793,7 @@ class WorkflowRouter:
             },
             "ready_for_review": ready_for_review,
             "_note": note,
-            "_ai_note": (
-                f"AI mapping used: {ai_source_note}."
-            ),
+            "_ai_note": "The V1 mapping request contains opaque references only.",
         }
 
         # Create confirmation only after a complete, validated, review-ready fill.
@@ -554,8 +808,10 @@ class WorkflowRouter:
                 )
                 summary["revision"] = new_state.revision
                 summary["draft_revision"] = new_state.draft_revision
-            except (SessionNotFoundError, SessionConflictError) as exc:
-                summary["confirmation_warning"] = str(exc)
+            except SessionNotFoundError:
+                summary["confirmation_warning"] = "The session expired before confirmation could be prepared."
+            except SessionConflictError:
+                summary["confirmation_warning"] = "The draft changed before confirmation could be prepared."
 
         return _ok(rid, sid, "form.fill_result", summary)
 
@@ -564,4 +820,6 @@ class WorkflowRouter:
     ) -> dict[str, Any]:
         orch = get_or_create_orchestrator(sid)
         result = await orch.validate()
-        return _ok(rid, sid, "form.validation_result", {**result, "_note": note})
+        return _ok(rid, sid, "form.validation_result", {
+            **_public_validation(result), "_note": note,
+        })

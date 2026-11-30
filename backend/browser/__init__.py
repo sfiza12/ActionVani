@@ -14,7 +14,11 @@ This package provides a secure, reusable Playwright automation foundation:
 from browser.browser_manager import BrowserManager, BrowserManagerError
 from browser.dom_extractor import DOMExtractor
 from browser.form_filler import FormFiller
-from browser.navigation import NavigationManager, NavigationResult
+from browser.navigation import (
+    BrowserContextOwnershipError,
+    NavigationManager,
+    NavigationResult,
+)
 from browser.security import (
     DEFAULT_ALLOWED_DOMAINS,
     DisallowedDomainError,
@@ -33,6 +37,7 @@ __all__ = [
     "FormValidator",
     "NavigationManager",
     "NavigationResult",
+    "BrowserContextOwnershipError",
     "SecurityPolicy",
     "SecurityError",
     "DisallowedSchemeError",

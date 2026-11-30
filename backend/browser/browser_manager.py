@@ -78,11 +78,17 @@ class BrowserManager:
         self._contexts: List[BrowserContext] = []
         self._pages: List[Page] = []
         self._is_running: bool = False
+        self._context_owner = object()
 
     @property
     def is_running(self) -> bool:
         """Return True if the browser instance is currently active and open."""
         return self._is_running and self._browser is not None and self._browser.is_connected()
+
+    @property
+    def context_owner(self) -> object:
+        """Return the stable owner token used to bind navigation policy to contexts."""
+        return self._context_owner
 
     def start(self) -> "BrowserManager":
         """
@@ -118,9 +124,9 @@ class BrowserManager:
             return self
 
         except Exception as exc:
-            logger.error("Failed to start browser: %s", exc)
+            logger.error("Failed to start browser (%s).", type(exc).__name__)
             self.close()  # Clean up any partial resources
-            raise BrowserManagerError(f"Could not launch browser: {exc}") from exc
+            raise BrowserManagerError("Could not launch the browser.") from None
 
     def new_context(self, **kwargs) -> BrowserContext:
         """
@@ -136,6 +142,8 @@ class BrowserManager:
             self.start()
 
         assert self._browser is not None
+        # Service-worker requests bypass Playwright context routing.
+        kwargs["service_workers"] = "block"
         context = self._browser.new_context(**kwargs)
         context.set_default_timeout(self.default_timeout_ms)
         self._contexts.append(context)
@@ -156,6 +164,10 @@ class BrowserManager:
             self.start()
 
         if context is not None:
+            if not any(context is managed for managed in self._contexts):
+                raise BrowserManagerError(
+                    "Browser context is not owned by this manager."
+                )
             page = context.new_page()
         else:
             ctx = self.new_context()
@@ -179,7 +191,7 @@ class BrowserManager:
                 if not page.is_closed():
                     page.close()
             except Exception as e:
-                logger.debug("Error closing page: %s", e)
+                logger.debug("Error closing page (%s).", type(e).__name__)
         self._pages.clear()
 
         # 2. Close all opened contexts
@@ -187,7 +199,7 @@ class BrowserManager:
             try:
                 context.close()
             except Exception as e:
-                logger.debug("Error closing context: %s", e)
+                logger.debug("Error closing context (%s).", type(e).__name__)
         self._contexts.clear()
 
         # 3. Close the browser instance
@@ -195,7 +207,7 @@ class BrowserManager:
             try:
                 self._browser.close()
             except Exception as e:
-                logger.debug("Error closing browser: %s", e)
+                logger.debug("Error closing browser (%s).", type(e).__name__)
             finally:
                 self._browser = None
 
@@ -204,7 +216,7 @@ class BrowserManager:
             try:
                 self._playwright.stop()
             except Exception as e:
-                logger.debug("Error stopping Playwright: %s", e)
+                logger.debug("Error stopping Playwright (%s).", type(e).__name__)
             finally:
                 self._playwright = None
 

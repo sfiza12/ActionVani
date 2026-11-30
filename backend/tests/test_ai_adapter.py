@@ -1,116 +1,120 @@
-"""Offline tests for the DOM-to-AI boundary adapter."""
+"""Offline tests for the M3-owned, reference-only AI mapping boundary."""
+
+from __future__ import annotations
 
 import asyncio
 import copy
 import json
-import inspect
-import os
-from pathlib import Path
-import platform
-import sys
 from typing import Any
 
 import pytest
 
-from browser import BrowserManager, DOMExtractor, FormFiller, NavigationManager, SecurityPolicy
+from app.session_store import InMemorySessionStore
+from app.workflow_router import WorkflowRouter
 from browser.ai_adapter import DOMAIAdapter
 
 
-FIXTURE_FORM_PATH = Path(__file__).resolve().parents[1] / "test_form.html"
-
-
-def _expected_chromium_headless_shell() -> Path:
-    """Resolve Playwright's required headless executable without starting it."""
-    from playwright._impl._driver import compute_driver_executable
-
-    _, driver_script = compute_driver_executable()
-    package_dir = Path(driver_script).parent
-    browser_manifest = json.loads((package_dir / "browsers.json").read_text(encoding="utf-8"))
-    browser = next(
-        item for item in browser_manifest["browsers"]
-        if item["name"] == "chromium-headless-shell"
-    )
-    revision = browser["revision"]
-
-    configured_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    if configured_path == "0":
-        browsers_dir = package_dir / ".local-browsers"
-    elif configured_path:
-        browsers_dir = Path(configured_path).expanduser().resolve()
-    elif sys.platform == "win32":
-        local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-        browsers_dir = local_app_data / "ms-playwright"
-    elif sys.platform == "darwin":
-        browsers_dir = Path.home() / "Library" / "Caches" / "ms-playwright"
-    else:
-        cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-        browsers_dir = cache_dir / "ms-playwright"
-
-    revision_dir = browsers_dir / f"chromium_headless_shell-{revision}"
-    if sys.platform == "win32":
-        executable = revision_dir / "chrome-headless-shell-win64" / "chrome-headless-shell.exe"
-    elif sys.platform == "darwin":
-        architecture = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
-        executable = revision_dir / f"chrome-headless-shell-mac-{architecture}" / "chrome-headless-shell"
-    else:
-        executable = revision_dir / "chrome-headless-shell-linux64" / "chrome-headless-shell"
-    return executable
-
-
-class _ValidatedResponse:
+class _Validated:
     def __init__(self, payload: dict[str, Any]) -> None:
-        self._payload = copy.deepcopy(payload)
+        self.payload = copy.deepcopy(payload)
 
     def model_dump(self, mode: str = "python") -> dict[str, Any]:
-        return copy.deepcopy(self._payload)
+        return copy.deepcopy(self.payload)
 
 
-class _ResponseSchemaDouble:
-    """Small injectable contract double; the production model is Member 4's schema."""
-
+class _ResponseSchema:
     @classmethod
-    def model_validate(cls, value: Any) -> _ValidatedResponse:
+    def model_validate(cls, value: Any) -> _Validated:
         if not isinstance(value, dict):
             raise ValueError("response must be an object")
         categories = (
-            "suggested_mappings",
-            "missing_fields",
-            "ambiguous_mappings",
-            "manual_handling",
+            "suggested_mappings", "missing_fields", "ambiguous_mappings", "manual_handling"
         )
-        if not all(category in value and isinstance(value[category], list) for category in categories):
-            raise ValueError("all response categories are required")
-        if "status" not in value or "ready_for_review" not in value:
-            raise ValueError("required response properties are missing")
-        payload = copy.deepcopy(value)
-        combined = [mapping for category in categories for mapping in payload[category]]
-        if "all_mappings" in payload and payload["all_mappings"] != combined:
-            raise ValueError("all_mappings must match the categorized mappings")
-        payload["all_mappings"] = combined
-        return _ValidatedResponse(payload)
+        if any(not isinstance(value.get(key), list) for key in categories):
+            raise ValueError("all mapping categories are required")
+        flattened = [entry for category in categories for entry in value[category]]
+        if value.get("all_mappings") != flattened:
+            raise ValueError("all_mappings must match categories")
+        for category, expected in zip(categories, ("suggested", "missing", "ambiguous", "manual_handling")):
+            for entry in value[category]:
+                if not isinstance(entry, dict) or entry.get("status") != expected:
+                    raise ValueError("mapping status/category mismatch")
+        return _Validated(value)
 
 
-def _mapping(
-    target: str | None,
-    *,
-    value: Any = None,
-    status: str = "suggested",
-    field_type: str = "text",
-    selector: str | None = None,
-    label: str | None = None,
-) -> dict[str, Any]:
+def _fields() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "private-dom-id-name",
+            "name": "full_name",
+            "label": "Applicant's Full Name",
+            "type": "text",
+            "tag": "input",
+            "selector": "#private-name-selector",
+            "required": True,
+            "disabled": False,
+            "read_only": False,
+            "multiple": False,
+            "options": [],
+            "constraints": {"min_length": 2, "max_length": 40},
+        },
+        {
+            "id": "private-dom-id-dob",
+            "name": "dob",
+            "label": "Date of Birth",
+            "type": "date",
+            "tag": "input",
+            "selector": "#private-dob-selector",
+            "required": True,
+            "disabled": False,
+            "read_only": False,
+            "multiple": False,
+            "options": [],
+            "constraints": {"min": "1900-01-01", "max": "2025-12-31", "step": "1"},
+        },
+        {
+            "id": "private-dom-id-gender",
+            "name": "gender",
+            "label": "Applicant Gender",
+            "type": "select",
+            "tag": "select",
+            "selector": "#private-gender-selector",
+            "required": False,
+            "disabled": False,
+            "read_only": False,
+            "multiple": False,
+            "options": [
+                {"value": "", "label": "Choose one", "disabled": False},
+                {"value": "m", "label": "Male", "disabled": False},
+                {"value": "f", "label": "Female", "disabled": False},
+                {"value": "x", "label": "Unavailable", "disabled": True},
+            ],
+            "constraints": {},
+        },
+        {
+            "id": "private-dom-id-agreement",
+            "name": "agreement",
+            "label": "I agree to the terms",
+            "type": "checkbox",
+            "tag": "input",
+            "selector": "#private-agreement-selector",
+            "required": False,
+            "disabled": False,
+            "read_only": False,
+            "multiple": False,
+            "options": [],
+            "constraints": {},
+        },
+    ]
+
+
+def _information() -> dict[str, Any]:
     return {
-        "target_field": target,
-        "field_id": target,
-        "value": value,
-        "status": status,
-        "field_type": field_type,
-        "selector": selector,
-        "label": label,
-        "confidence": None,
-        "reasoning": "Deterministic test double.",
-        "clarification_prompt": None,
-        "candidate_values": None,
+        "full_name": "Alice Example",
+        "date_of_birth": "2001-02-03",
+        "gender": "Female",
+        "agreement": True,
+        "password": "private-password",
     }
 
 
@@ -133,785 +137,786 @@ def _response(
             "missing_fields", "ambiguous_mappings", "manual_handling"
         ))
     return {
-        "status": "success",
+        "status": "success" if ready else "partial",
         "ready_for_review": ready,
         **categories,
-        "all_mappings": [item for values in categories.values() for item in values],
-        "confidence": None,
+        "all_mappings": [entry for category in categories.values() for entry in category],
         "is_mock": True,
         "processing_time_seconds": None,
         "error_message": None,
     }
 
 
-def _suggestion_from_candidate(
-    fields: list[dict[str, Any]],
-    safe_information: dict[str, Any],
-    target: str,
-    information_key: str,
-) -> dict[str, Any]:
-    candidate = next(field for field in fields if field.get("name") == target)
-    return _mapping(
-        target,
-        value=safe_information[information_key],
-        field_type=candidate["type"],
-        selector=candidate["selector"],
-        label=candidate["label"],
+def _field_by_label(request: dict[str, Any], label: str) -> dict[str, Any]:
+    return next(item for item in request["fields"] if item["label"] == label)
+
+
+def _value_by_label(request: dict[str, Any], label: str) -> dict[str, Any]:
+    return next(item for item in request["user_values"] if item["source_label"] == label)
+
+
+def _suggest(field: dict[str, Any], value: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {
+        "target_field": field["field_id"],
+        "field_id": field["field_id"],
+        "value_ref": value["value_ref"],
+        "value": None,
+        "status": "suggested",
+        "field_type": field["field_type"],
+        **extra,
+    }
+
+
+def _adapter(reasoner, fields=None, information=None, **scope) -> DOMAIAdapter:
+    return DOMAIAdapter(
+        reasoner,
+        response_model=_ResponseSchema,
+        session_id="session-test",
+        request_id="request-test",
+        draft_revision=4,
+        dom_revision=2,
+        **scope,
     )
 
 
-@pytest.fixture
-def page():
-    executable = _expected_chromium_headless_shell()
-    if not executable.is_file():
-        pytest.skip(f"Required Playwright Chromium headless-shell executable is unavailable: {executable}")
+def test_text_mapping_uses_opaque_refs_and_restores_only_validated_value():
+    captured: dict[str, Any] = {}
 
-    with BrowserManager(headless=True) as browser_manager:
-        browser_page = browser_manager.new_page()
-        navigation = NavigationManager(
-            security_policy=SecurityPolicy(allow_file_scheme=True)
-        )
-        result = navigation.navigate(browser_page, FIXTURE_FORM_PATH.as_uri())
-        assert result.success, result.error_message
-        yield browser_page
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        date_field = _field_by_label(request, "Date of Birth")
+        date_value = _value_by_label(request, "date of birth")
+        return _response(suggested=[_suggest(field, value), _suggest(date_field, date_value)])
+
+    fields = _fields()
+    info = _information()
+    result = _adapter(reason).adapt(fields, info)
+
+    assert result["values"] == {"full_name": "Alice Example", "dob": "2001-02-03"}
+    assert result["ready_for_review"] is True
+    assert result["response"]["all_mappings"] == result["response"]["suggested_mappings"]
+    assert captured["fields"][0]["field_id"].startswith("field_")
+    assert captured["fields"][0]["validation"]["min_length"] == 2
+    assert isinstance(captured["fields"][0]["validation"]["min_length"], int)
+    assert captured["user_values"][0]["value_ref"].startswith("value_")
 
 
-def test_adapter_maps_actual_fixture_controls_and_never_submits(page):
-    dom_fields = DOMExtractor(page).extract_fields()
-    original_snapshot = copy.deepcopy(dom_fields)
-    actual_values = {
-        "full_name": "Asha Rao",
-        "date_of_birth": "2002-04-23",
-        "gender": "female",
-        "agreement": True,
-    }
-    seen: dict[str, Any] = {}
-
-    def reasoner(ai_fields, safe_information):
-        seen["fields"] = copy.deepcopy(ai_fields)
-        seen["information"] = copy.deepcopy(safe_information)
+def test_date_uses_actual_value_and_enforces_dom_constraints():
+    def valid_reason(request):
         return _response(suggested=[
-            _suggestion_from_candidate(ai_fields, safe_information, "name", "full_name"),
-            _suggestion_from_candidate(ai_fields, safe_information, "dob", "date_of_birth"),
-            _suggestion_from_candidate(ai_fields, safe_information, "gender", "gender"),
-            _suggestion_from_candidate(ai_fields, safe_information, "agreement", "agreement"),
+            _suggest(_field_by_label(request, "Date of Birth"), _value_by_label(request, "date of birth"))
         ])
 
-    adapter = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble)
-    result = adapter.adapt(dom_fields, actual_values)
+    result = _adapter(valid_reason).adapt(_fields(), _information())
+    assert result["values"]["dob"] == "2001-02-03"
 
-    by_name = {field.get("name"): field for field in seen["fields"]}
-    assert by_name["gender"]["options"] == ["", "male", "female", "other"]
-    assert by_name["name"]["type"] == "text"
-    assert by_name["dob"]["type"] == "date"
-    assert by_name["gender"]["type"] == "select"
-    assert by_name["agreement"]["type"] == "checkbox"
-    assert "value" not in by_name["name"]
-    assert all(str(value) not in str(seen["information"]) for value in actual_values.values())
-    assert dom_fields == original_snapshot
-    assert result["fields"] == original_snapshot
-    assert result["values"] == {
-        "name": "Asha Rao",
-        "dob": "2002-04-23",
-        "gender": "female",
-        "agreement": True,
-    }
-    assert result["status"] == "ok"
-
-    fill_result = FormFiller(page).fill_fields(result["fields"], result["values"])
-    assert fill_result["success"] is True
-    assert page.locator("#name").input_value() == "Asha Rao"
-    assert page.locator("#dob").input_value() == "2002-04-23"
-    assert page.locator("#gender").input_value() == "female"
-    assert page.locator("#agreement").is_checked()
-    assert page.locator("#result").inner_text() == ""
+    invalid = dict(_information(), date_of_birth="1899-12-31")
+    rejected = _adapter(valid_reason).adapt(_fields(), invalid)
+    assert rejected["values"] == {}
+    assert rejected["issues"][0]["code"] == "below_date_minimum"
 
 
-def test_select_options_use_enabled_literal_values_and_preserve_original_metadata():
-    dom_fields = [{
-        "name": "choice",
-        "id": "choice",
-        "label": "Choice",
-        "type": "select",
-        "tag": "select",
-        "selector": "#choice",
-        "required": False,
-        "disabled": False,
-        "read_only": False,
-        "multiple": False,
-        "options": [
-            {"value": "", "label": "Choose", "disabled": False},
-            {"value": "open", "label": "Open label", "disabled": False},
-            {"value": "closed", "label": "Closed label", "disabled": True},
-            {"label": "No actual value", "disabled": False},
-        ],
-    }]
-    snapshot = copy.deepcopy(dom_fields)
-    observed = {}
+def test_dropdown_resolves_to_actual_enabled_dom_option_value():
+    def reason(request):
+        field = _field_by_label(request, "Sex")
+        value = _value_by_label(request, "Sex")
+        female = next(option for option in field["options"] if option["label"] == "Female")
+        return _response(suggested=[_suggest(field, value, option_ref=female["option_ref"])])
 
-    def reasoner(fields, information):
-        observed["fields"] = fields
-        return _response()
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        dom_fields, {"choice": "open"}
-    )
-    assert observed["fields"][0]["options"] == ["", "open"]
-    assert dom_fields == snapshot
-    assert result["fields"][0]["options"] == snapshot[0]["options"]
+    info = dict(_information(), gender="f")
+    result = _adapter(reason).adapt(_fields(), info)
+    assert result["values"]["gender"] == "f"
+    options = _field_by_label(result["request"], "Sex")["options"]
+    assert len(options) == 2  # Empty placeholder and disabled options have no references.
+    assert all("value" not in option for option in options)
 
 
-def test_text_date_single_select_and_checkbox_values_are_validated_for_filler():
-    fields = [
-        {"name": "applicant", "id": "applicant", "label": "Applicant",
-         "type": "text", "tag": "input", "selector": "#applicant"},
-        {"name": "dob", "id": "dob", "label": "Date of Birth", "type": "date",
-         "tag": "input", "selector": "#dob"},
-        {"name": "choice", "id": "choice", "label": "Choice", "type": "select",
-         "tag": "select", "selector": "#choice", "multiple": False,
-         "options": [{"value": "x", "label": "Choice X", "disabled": False}]},
-        {"name": "agreement", "id": "agreement", "label": "Agreement",
-         "type": "checkbox", "tag": "input", "selector": "#agreement"},
-    ]
-    information = {
-        "applicant": "Rita Rao",
-        "dob": "2000-02-29",
-        "choice": "x",
-        "agreement": False,
-    }
-    snapshot = copy.deepcopy(fields)
+def test_missing_and_ambiguous_mappings_never_create_fill_values():
+    fields = _fields()
 
-    def reasoner(ai_fields, safe_information):
-        return _response(suggested=[
-            _suggestion_from_candidate(ai_fields, safe_information, "applicant", "applicant"),
-            _suggestion_from_candidate(ai_fields, safe_information, "dob", "dob"),
-            _suggestion_from_candidate(ai_fields, safe_information, "choice", "choice"),
-            _suggestion_from_candidate(ai_fields, safe_information, "agreement", "agreement"),
-        ])
+    def missing_reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        return _response(missing=[{
+            "target_field": field["field_id"], "field_id": field["field_id"],
+            "status": "missing", "field_type": "text",
+        }], ready=False)
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(fields, information)
-    assert result["values"] == information
-    assert result["status"] == "ok"
-    assert fields == snapshot
-    assert result["fields"] == snapshot
+    missing = _adapter(missing_reason).adapt(fields, _information())
+    assert missing["values"] == {}
+    assert missing["response"]["missing_fields"][0]["status"] == "missing"
+    assert missing["ready_for_review"] is False
+
+    def ambiguous_reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        return _response(ambiguous=[{
+            "target_field": field["field_id"], "field_id": field["field_id"],
+            "status": "ambiguous", "field_type": "text",
+        }], ready=False)
+
+    ambiguous = _adapter(ambiguous_reason).adapt(fields, _information())
+    assert ambiguous["values"] == {}
+    assert ambiguous["response"]["ambiguous_mappings"][0]["status"] == "ambiguous"
 
 
-@pytest.mark.parametrize("requested_value", ["20200229", "2020-W09-6", "2020-02-30"])
-def test_date_suggestions_must_use_html_date_format(requested_value):
-    field = {
-        "name": "dob", "id": "dob", "label": "Date of Birth",
-        "type": "date", "tag": "input", "selector": "#dob",
-    }
-
-    def reasoner(fields, information):
-        return _response(suggested=[_mapping(
-            "dob", value=information["dob"], field_type="date",
-            selector="#dob", label="Date of Birth",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"dob": requested_value}
+def test_reasoner_cannot_mark_unmapped_required_fields_ready_for_review():
+    result = _adapter(lambda _request: _response(ready=True)).adapt(
+        _fields(), _information()
     )
     assert result["values"] == {}
-    assert result["issues"][0]["code"] == "invalid_date_value"
-    assert requested_value not in str(result)
-
-
-def test_disabled_dropdown_option_suggestion_is_rejected():
-    field = {
-        "name": "choice", "id": "choice", "label": "Choice", "type": "select",
-        "tag": "select", "selector": "#choice", "required": False,
-        "multiple": False, "disabled": False, "read_only": False,
-        "options": [
-            {"value": "enabled", "label": "Enabled", "disabled": False},
-            {"value": "locked", "label": "Locked", "disabled": True},
-        ],
+    assert result["ready_for_review"] is False
+    assert {item["field_type"] for item in result["response"]["missing_fields"]} == {
+        "text", "date"
     }
-    observed = {}
+    assert "required_field_unmapped" in {issue["code"] for issue in result["issues"]}
 
-    def reasoner(fields, information):
-        observed["options"] = fields[0]["options"]
-        return _response(suggested=[_mapping(
-            "choice", value=information["choice"], field_type="select",
-            selector="#choice", label="Choice",
-        )])
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"choice": "locked"}
+def test_conflicting_aliases_block_reasoner_without_exposing_either_value():
+    called = False
+
+    def reason(_request):
+        nonlocal called
+        called = True
+        raise AssertionError("reasoner should not be called")
+
+    result = _adapter(reason).adapt(
+        _fields(), {"name": "Private One", "full_name": "Private Two"}
     )
-    assert observed["options"] == ["enabled"]
+    assert result["status"] == "blocked"
     assert result["values"] == {}
-    assert result["issues"][0]["code"] == "disabled_option"
-    assert result["response"]["suggested_mappings"] == []
-    assert result["response"]["manual_handling"][0]["status"] == "manual_handling"
+    assert result["issues"][0]["code"] == "conflicting_user_information"
+    assert called is False
+    assert "Private One" not in json.dumps(result["request"])
+    assert "Private Two" not in json.dumps(result["request"])
 
 
 @pytest.mark.parametrize(
-    ("field", "expected_type"),
+    "field_update,field_type",
     [
-        ({"name": "multi", "type": "select", "tag": "select", "multiple": True,
-          "selector": "#multi", "options": [{"value": "x", "label": "X", "disabled": False}]},
-         "select-multiple"),
-        ({"name": "choice", "type": "radio", "tag": "input", "selector": "#choice"},
-         "radio"),
+        ({"type": "file"}, "file"),
+        ({"type": "password"}, "password"),
+        ({"type": "radio"}, "radio"),
+        ({"type": "select", "tag": "select", "multiple": True}, "select-multiple"),
+        ({"read_only": True}, "text"),
+        ({"disabled": True}, "text"),
     ],
 )
-def test_multi_select_and_radio_suggestions_are_never_fillable(field, expected_type):
-    field = {
-        "id": field["name"], "label": field["name"], "required": False,
-        "disabled": False, "read_only": False, **field,
-    }
-    observed = {}
+def test_unsupported_fields_are_never_executable(field_update, field_type):
+    fields = _fields()
+    fields[0].update(field_update)
 
-    def reasoner(fields, information):
-        candidate = fields[0]
-        observed["type"] = candidate["type"]
-        return _response(suggested=[_mapping(
-            candidate["name"], value=information[candidate["name"]],
-            field_type=candidate["type"], selector=candidate["selector"],
-            label=candidate["label"],
-        )])
+    def reason(request):
+        field = request["fields"][0]
+        value = _value_by_label(request, "full name")
+        return _response(suggested=[_suggest(field, value)])
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {field["name"]: "some-value"}
-    )
-    assert observed["type"] == expected_type
-    assert result["fields"][0]["type"] == field["type"]
-    assert result["fields"][0].get("multiple", False) == field.get("multiple", False)
+    result = _adapter(reason).adapt(fields, _information())
     assert result["values"] == {}
     assert result["issues"][0]["code"] == "unsupported_control"
     assert result["response"]["manual_handling"][0]["status"] == "manual_handling"
+    assert result["request"]["fields"][0]["field_type"] == field_type
 
 
-@pytest.mark.parametrize("field_type", ["file", "password", "email"])
-def test_unsupported_and_credential_controls_are_rejected_without_sending_values(field_type):
-    field_name = "password" if field_type == "password" else "attachment"
-    field = {
-        "name": field_name, "id": field_name, "label": field_name,
-        "type": field_type, "tag": "input", "selector": f"#{field_name}",
-        "required": False, "disabled": False, "read_only": False,
-    }
-    secret = "never-send-this-value"
-    observed = {}
+def test_unknown_field_and_value_references_are_rejected():
+    def reason(_request):
+        return _response(suggested=[{
+            "target_field": "field_unknown",
+            "field_id": "field_unknown",
+            "value_ref": "value_unknown",
+            "value": None,
+            "status": "suggested",
+            "field_type": "text",
+        }])
 
-    def reasoner(fields, information):
-        observed["information"] = copy.deepcopy(information)
-        return _response(suggested=[_mapping(
-            field_name,
-            value=information.get(field_name, secret),
-            field_type=field_type,
-            selector=field["selector"],
-            label=field["label"],
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {field_name: secret}
-    )
-    assert secret not in str(observed["information"])
-    assert secret not in str(result["issues"])
+    result = _adapter(reason).adapt(_fields(), _information())
     assert result["values"] == {}
-    assert result["issues"][0]["code"] in {"sensitive_field", "unsupported_control"}
+    assert result["issues"][0]["code"] == "unknown_field_reference"
 
 
-def test_credential_keys_are_excluded_and_remaining_values_are_tokenized():
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
-    secrets = {
-        "password": "password-value",
-        "otp": "otp-value",
-        "access_token": "access-token-value",
-        "verification_code": "verification-value",
-        "security_code": "security-value",
-        "login_pin": "pin-value",
-    }
-    observed = {}
+def test_ai_supplied_actual_value_is_rejected_and_never_echoed():
+    private_value = "Private AI Fabrication"
 
-    def reasoner(fields, information):
-        observed["information"] = copy.deepcopy(information)
-        return _response()
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Citizen name", **secrets}
-    )
-    assert set(observed["information"]) == {"name"}
-    assert "Citizen name" not in str(observed["information"])
-    assert all(secret not in str(observed["information"]) for secret in secrets.values())
-    assert result["status"] == "ok"
-
-
-def test_missing_identifiers_are_not_invented_and_remain_manual():
-    field = {
-        "name": None, "id": None, "label": None, "type": "text", "tag": "input",
-        "selector": "input:nth-of-type(4)", "required": True,
-        "disabled": False, "read_only": False,
-    }
-    seen = {}
-
-    def reasoner(fields, information):
-        seen["field"] = fields[0]
-        return _response(manual=[_mapping(
-            None, status="manual_handling", field_type="text",
-            selector=fields[0]["selector"],
-        )], ready=False)
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt([field], {})
-    assert seen["field"]["name"] is None
-    assert seen["field"]["id"] is None
-    assert result["values"] == {}
-    assert result["response"]["manual_handling"][0]["target_field"] is None
-
-
-def test_duplicate_identifiers_are_rejected_using_form_filler_matching_rules():
-    fields = [
-        {"name": "same", "id": "first", "label": "First", "type": "text",
-         "tag": "input", "selector": "#first", "required": False},
-        {"name": "same", "id": "second", "label": "Second", "type": "text",
-         "tag": "input", "selector": "#second", "required": False},
-    ]
-
-    def reasoner(ai_fields, information):
-        return _response(suggested=[
-            _mapping("same", value=information["same"], field_type="text",
-                     selector="#first", label="First"),
-            _mapping("same", value=information["same"], field_type="text",
-                     selector="#second", label="Second"),
-        ])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        fields, {"same": "Some citizen value"}
-    )
-    assert result["values"] == {}
-    assert all(issue["code"] == "ambiguous_field" for issue in result["issues"])
-    assert result["response"]["suggested_mappings"] == []
-
-
-@pytest.mark.parametrize("identifier", ["id", "label"])
-def test_duplicate_ids_or_labels_are_rejected(identifier):
-    if identifier == "id":
-        fields = [
-            {"name": "first", "id": "shared", "label": "First", "type": "text",
-             "tag": "input", "selector": "#first"},
-            {"name": "second", "id": "shared", "label": "Second", "type": "text",
-             "tag": "input", "selector": "#second"},
-        ]
-    else:
-        fields = [
-            {"name": "first", "id": "first", "label": "Shared", "type": "text",
-             "tag": "input", "selector": "#first"},
-            {"name": "second", "id": "second", "label": "Shared", "type": "text",
-             "tag": "input", "selector": "#second"},
-        ]
-
-    def reasoner(ai_fields, information):
-        return _response(suggested=[_mapping(
-            "shared", value=information["shared"], field_type="text",
-            selector="#first", label="Shared" if identifier == "label" else "First",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        fields, {"shared": "Citizen value"}
-    )
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "ambiguous_field"
-
-
-def test_name_id_collision_that_changes_form_filler_resolution_is_rejected():
-    fields = [
-        {"name": None, "id": "shared", "label": "First", "type": "text",
-         "tag": "input", "selector": "#first", "required": False},
-        {"name": "shared", "id": "second", "label": "Second", "type": "text",
-         "tag": "input", "selector": "#second", "required": False},
-    ]
-
-    def reasoner(ai_fields, information):
-        return _response(suggested=[_mapping(
-            "shared", value=information["shared"], field_type="text",
-            selector="#first", label="First",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        fields, {"shared": "Some citizen value"}
-    )
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "selector_mismatch"
-
-
-def test_label_collision_with_a_name_uses_form_filler_name_priority():
-    fields = [
-        {"name": None, "id": None, "label": "Shared label", "type": "text",
-         "tag": "input", "selector": "#label-field", "required": False},
-        {"name": "Shared label", "id": "named-field", "label": "Other label",
-         "type": "text", "tag": "input", "selector": "#named-field", "required": False},
-    ]
-
-    def reasoner(ai_fields, information):
-        return _response(suggested=[_mapping(
-            "Shared label", value=information["shared label"], field_type="text",
-            selector="#label-field", label="Shared label",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        fields, {"shared label": "Some citizen value"}
-    )
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "selector_mismatch"
-
-
-def test_conflicting_user_information_aliases_block_reasoning():
-    field = {
-        "name": "name", "id": "name", "label": "Full Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": True,
-    }
-    called = False
-
-    def reasoner(fields, information):
-        nonlocal called
-        called = True
-        return _response()
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "First value", "full_name": "Different value"}
-    )
-    assert called is False
-    assert result["status"] == "blocked"
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "conflicting_user_information"
-    assert "First value" not in str(result)
-    assert "Different value" not in str(result)
-
-
-def test_conflicting_aliases_are_detected_when_dom_uses_noncanonical_alias():
-    field = {
-        "name": "full_name", "id": "applicant", "label": "Full Name",
-        "type": "text", "tag": "input", "selector": "#applicant",
-    }
-    called = False
-
-    def reasoner(fields, information):
-        nonlocal called
-        called = True
-        return _response()
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "First value", "applicant_name": "Different value"}
-    )
-    assert called is False
-    assert result["status"] == "blocked"
-    assert result["issues"][0]["code"] == "conflicting_user_information"
-    assert "First value" not in str(result)
-    assert "Different value" not in str(result)
-
-
-def test_missing_user_information_does_not_create_fill_values():
-    field = {
-        "name": "dob", "id": "dob", "label": "Date of Birth",
-        "type": "date", "tag": "input", "selector": "#dob", "required": True,
-    }
-    observed = {}
-
-    def reasoner(fields, information):
-        observed["information"] = information
-        return _response(missing=[_mapping(
-            "dob", status="missing", field_type="date", selector="#dob", label="Date of Birth",
-        )], ready=False)
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt([field], {})
-    assert observed["information"] == {}
-    assert result["values"] == {}
-    assert result["response"]["missing_fields"][0]["target_field"] == "dob"
-
-
-def test_reasoner_cannot_reassign_another_fields_opaque_value():
-    fields = [
-        {"name": "applicant", "id": "applicant", "label": "Applicant",
-         "type": "text", "tag": "input", "selector": "#applicant"},
-        {"name": "address", "id": "address", "label": "Address",
-         "type": "text", "tag": "input", "selector": "#address"},
-    ]
-
-    def reasoner(ai_fields, information):
-        return _response(suggested=[_mapping(
-            "address", value=information["applicant"], field_type="text",
-            selector="#address", label="Address",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        fields, {"applicant": "Asha Rao", "address": "12 Main Street"}
-    )
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "value_field_mismatch"
-    assert "Asha Rao" not in str(result)
-    assert "12 Main Street" not in str(result)
-
-
-def test_invalid_ai_target_is_demoted_to_manual_without_using_ai_selector():
-    field = {
-        "name": "name", "id": "name", "label": "Full Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
-
-    def reasoner(fields, information):
-        return _response(suggested=[_mapping(
-            "invented-name", value=information["name"], field_type="text",
-            selector="#invented-selector", label="Full Name",
-        )])
-
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Citizen value"}
-    )
-    assert result["values"] == {}
-    assert result["issues"][0]["code"] == "missing_field"
-    manual = result["response"]["manual_handling"][0]
-    assert manual["target_field"] is None
-    assert manual["selector"] is None
-
-
-@pytest.mark.parametrize(
-    ("attribute", "suggested_value", "expected_code"),
-    [
-        ("selector", "#invented", "selector_mismatch"),
-        ("field_type", "date", "field_type_mismatch"),
-        ("label", "Different label", "label_mismatch"),
-    ],
-)
-def test_suggested_dom_metadata_must_match_original(attribute, suggested_value, expected_code):
-    field = {
-        "name": "name", "id": "name", "label": "Full Name", "type": "text",
-        "tag": "input", "selector": "#name",
-    }
-
-    def reasoner(fields, information):
-        suggestion = _mapping(
-            "name", value=information["name"], field_type="text",
-            selector="#name", label="Full Name",
-        )
-        suggestion[attribute] = suggested_value
+    def reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        suggestion = _suggest(field, value)
+        suggestion["value"] = private_value
         return _response(suggested=[suggestion])
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Citizen value"}
-    )
+    result = _adapter(reason).adapt(_fields(), _information())
     assert result["values"] == {}
-    assert result["issues"][0]["code"] == expected_code
+    assert result["issues"][0]["code"] == "untrusted_ai_value"
+    assert private_value not in json.dumps(result["request"])
+    assert private_value not in json.dumps(result["response"])
+
+
+def test_stale_references_are_invalid_after_scope_revision_request_or_dom_changes():
+    def reason(request):
+        return _response()
+
+    fields = _fields()
+    adapter = _adapter(reason)
+    adapter.adapt(fields, _information())
+    assert adapter.is_current(
+        session_id="session-test", request_id="request-test", draft_revision=4,
+        dom_revision=2, dom_fields=fields,
+    )
+    assert not adapter.is_current(
+        session_id="session-test", request_id="request-test", draft_revision=5,
+        dom_revision=2, dom_fields=fields,
+    )
+    assert not adapter.is_current(
+        session_id="different-session", request_id="request-test", draft_revision=4,
+        dom_revision=2, dom_fields=fields,
+    )
+    assert not adapter.is_current(
+        session_id="session-test", request_id="new-request", draft_revision=4,
+        dom_revision=2, dom_fields=fields,
+    )
+    changed_dom = copy.deepcopy(fields)
+    changed_dom[0]["label"] = "Changed Label"
+    assert not adapter.is_current(
+        session_id="session-test", request_id="request-test", draft_revision=4,
+        dom_revision=3, dom_fields=changed_dom,
+    )
+    adapter.invalidate()
+    assert not adapter.is_current(
+        session_id="session-test", request_id="request-test", draft_revision=4,
+        dom_revision=2, dom_fields=fields,
+    )
+
+
+def test_generated_references_are_unique_and_scoped_to_each_request():
+    requests = []
+
+    def reason(request):
+        requests.append(copy.deepcopy(request))
+        return _response()
+
+    fields = _fields()
+    first = DOMAIAdapter(
+        reason, response_model=_ResponseSchema, session_id="session-test",
+        request_id="request-one", draft_revision=4, dom_revision=2,
+    )
+    second = DOMAIAdapter(
+        reason, response_model=_ResponseSchema, session_id="session-test",
+        request_id="request-two", draft_revision=4, dom_revision=2,
+    )
+    first.adapt(fields, _information())
+    second.adapt(fields, _information())
+
+    def references(request):
+        values = [item["field_id"] for item in request["fields"]]
+        values += [item["value_ref"] for item in request["user_values"]]
+        values += [option["option_ref"] for field in request["fields"] for option in field["options"]]
+        return values
+
+    first_refs = references(requests[0])
+    second_refs = references(requests[1])
+    assert len(first_refs) == len(set(first_refs))
+    assert len(second_refs) == len(set(second_refs))
+    assert set(first_refs).isdisjoint(second_refs)
+
+
+def test_option_reference_from_another_field_is_rejected():
+    fields = _fields()
+    extra = copy.deepcopy(fields[2])
+    extra.update({"id": "private-other-select", "name": "other_gender", "label": "Alternate Gender", "selector": "#private-other"})
+    fields.append(extra)
+
+    def reason(request):
+        select_fields = [field for field in request["fields"] if field["field_type"] == "select"]
+        gender, other = select_fields
+        value = _value_by_label(request, "Sex")
+        other_option = other["options"][0]
+        return _response(suggested=[_suggest(gender, value, option_ref=other_option["option_ref"])])
+
+    result = _adapter(reason).adapt(fields, _information())
+    assert result["values"] == {}
+    assert result["issues"][0]["code"] == "cross_field_option_reference"
+
+
+def test_duplicate_field_mappings_are_all_rejected():
+    def reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        date_field = _field_by_label(request, "Date of Birth")
+        date_value = _value_by_label(request, "date of birth")
+        return _response(suggested=[
+            _suggest(field, value), _suggest(field, value), _suggest(date_field, date_value)
+        ])
+
+    result = _adapter(reason).adapt(_fields(), _information())
+    assert result["values"] == {"dob": "2001-02-03"}
+    assert [issue["code"] for issue in result["issues"]] == ["duplicate_mapping", "duplicate_mapping"]
+    assert len(result["response"]["manual_handling"]) == 2
+    assert result["response"]["all_mappings"] == (
+        result["response"]["suggested_mappings"]
+        + result["response"]["missing_fields"]
+        + result["response"]["ambiguous_mappings"]
+        + result["response"]["manual_handling"]
+    )
 
 
 @pytest.mark.parametrize(
-    ("field_updates", "expected_code"),
+    "consent_claim",
     [
-        ({"disabled": True}, "disabled_field"),
-        ({"read_only": True}, "read_only_field"),
+        {},
+        {"agreement": False},
+        {"agreement": True},
+        {"terms_accepted": True},
+        {"consent_provenance": {"source": "user_action", "revision": 4, "confirmed": True}},
+        {"consent_provenance": {"source": "client", "revision": 1, "confirmed": True}},
     ],
 )
-def test_disabled_or_read_only_suggestions_are_rejected(field_updates, expected_code):
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-        "disabled": False, "read_only": False,
-        **field_updates,
-    }
+def test_consent_control_stays_manual_without_server_owned_provenance(consent_claim):
+    info = dict(_information())
+    info.pop("agreement", None)
+    info.update(consent_claim)
+    captured: dict[str, Any] = {}
 
-    def reasoner(fields, information):
-        return _response(suggested=[_mapping(
-            "name", value=information["name"], field_type="text",
-            selector="#name", label="Name",
-        )])
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        consent_field = next(
+            field for field in request["fields"]
+            if field["metadata"]["consent_control"]
+        )
+        # An AI cannot create consent by proposing an invented value reference.
+        return _response(suggested=[{
+            "target_field": consent_field["field_id"],
+            "field_id": consent_field["field_id"],
+            "value_ref": "forged-consent-value-ref",
+            "status": "suggested",
+            "field_type": "checkbox",
+            "value": True,
+        }])
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Some value"}
+    result = _adapter(reason).adapt(_fields(), info)
+    assert not any(
+        "consent" in item.get("source_label", "").casefold()
+        or "agreement" in item.get("source_label", "").casefold()
+        or "terms" in item.get("source_label", "").casefold()
+        for item in captured["user_values"]
     )
     assert result["values"] == {}
-    assert result["issues"][0]["code"] == expected_code
+    assert result["issues"][0]["code"] in {"untrusted_ai_value", "unsupported_control"}
+    assert result["response"]["suggested_mappings"] == []
+    assert result["response"]["manual_handling"]
 
 
-def test_duplicate_suggestions_for_one_field_are_both_rejected():
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Applicant private-dom-id-name Full Name #private-name-selector",
+        "APPLICANT PRIVATE-DOM-ID-NAME / INPUT[ID='PRIVATE-NAME-SELECTOR']",
+        "Alice Example private-dom-id-name private-name-selector Alice Example",
+    ],
+)
+def test_ai_request_redacts_embedded_ids_selectors_values_and_multiple_sentinels(label):
+    fields = _fields()
+    fields[0]["label"] = label
+    captured: dict[str, Any] = {}
 
-    def reasoner(fields, information):
-        return _response(suggested=[
-            _mapping("name", value=information["name"], field_type="text",
-                     selector="#name", label="Name"),
-            _mapping("name", value=information["name"], field_type="text",
-                     selector="#name", label="Name"),
-        ])
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        return _response()
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Some value"}
+    result = _adapter(reason).adapt(fields, _information())
+    serialized = json.dumps(captured, ensure_ascii=False).casefold()
+    protected = (
+        "private-dom-id-name", "private-name-selector", "alice example",
+        "private-password", "full_name",
     )
+    assert all(term.casefold() not in serialized for term in protected)
+    assert captured["fields"][0]["label"] == "Applicant details"
+    assert result["status"] in {"ok", "partial"}
+
+
+def test_option_label_with_embedded_option_value_is_neutralized_and_safe_labels_remain():
+    fields = _fields()
+    fields[2]["options"][1]["label"] = "Choose FEMALE (internal-female-value)"
+    fields[2]["options"][1]["value"] = "internal-female-value"
+    captured: dict[str, Any] = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        return _response()
+
+    _adapter(reason).adapt(fields, dict(_information(), gender="f"))
+    serialized = json.dumps(captured, ensure_ascii=False).casefold()
+    assert "internal-female-value" not in serialized
+    assert captured["fields"][0]["label"] == "Applicant's Full Name"
+    assert "female" in {item["label"].casefold() for item in captured["fields"][2]["options"]}
+
+
+def test_known_secret_value_under_misleading_key_is_not_sent_to_reasoner():
+    captured: dict[str, Any] = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        return _response()
+
+    info = dict(_information(), notes="Authorization: Bearer synthetic-secret-token-123456789")
+    result = _adapter(reason).adapt(_fields(), info)
+    serialized = json.dumps(captured, ensure_ascii=False).casefold()
+    assert "synthetic-secret-token-123456789" not in serialized
+    assert result["status"] == "blocked"
+    assert result["issues"][0]["code"] == "restricted_user_information"
+
+
+def test_ai_request_contains_no_user_values_dom_identifiers_selectors_or_option_values():
+    captured: dict[str, Any] = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        return _response(suggested=[_suggest(field, value)])
+
+    fields = _fields()
+    info = _information()
+    result = _adapter(reason).adapt(fields, info)
+    request_json = json.dumps(captured)
+
+    for private_value in ("Alice Example", "2001-02-03", "private-password"):
+        assert private_value not in request_json
+    for private_dom_text in (
+        "private-dom-id-name", "full_name", "private-name-selector",
+        "private-dob-selector", "private-gender-selector", "private-agreement-selector",
+    ):
+        assert private_dom_text not in request_json
+    assert '"value":"f"' not in request_json
+    assert all(set(item) == {"field_id", "label", "field_type", "required", "metadata", "validation", "options"}
+               for item in captured["fields"])
+    assert all(set(item) == {"value_ref", "source_label", "data_type"} for item in captured["user_values"])
+    assert set(captured["context"]) == {"task_type"}
+    assert result["values"]["full_name"] == "Alice Example"
+
+
+def test_short_private_value_is_redacted_from_labels_and_validation_metadata():
+    fields = [{
+        "id": "age", "name": "age", "label": "Age 18", "type": "text",
+        "tag": "input", "selector": "#age", "required": False,
+        "disabled": False, "read_only": False, "multiple": False,
+        "options": [], "constraints": {"min_length": 18},
+    }]
+    captured = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        return _response()
+
+    _adapter(reason).adapt(fields, {"age": "18"})
+    assert captured["fields"][0]["label"] == "Form field 1"
+    assert "min_length" not in captured["fields"][0]["validation"]
+
+
+def test_duplicate_dom_identifiers_make_target_non_executable():
+    fields = _fields()
+    duplicate = copy.deepcopy(fields[0])
+    duplicate.update({"id": "another-id", "selector": "#another-name"})
+    fields.append(duplicate)
+
+    def reason(request):
+        field = request["fields"][0]
+        value = _value_by_label(request, "full name")
+        return _response(suggested=[_suggest(field, value)])
+
+    result = _adapter(reason).adapt(fields, _information())
     assert result["values"] == {}
-    assert [issue["code"] for issue in result["issues"]] == [
-        "duplicate_suggestion", "duplicate_suggestion"
-    ]
+    assert result["issues"][0]["code"] == "ambiguous_dom_target"
 
 
-def test_all_response_categories_are_preserved_and_all_mappings_resynchronized():
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
+def test_contract_v1_stub_response_keeps_opaque_refs_and_never_values():
+    def reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        date_field = _field_by_label(request, "Date of Birth")
+        date_value = _value_by_label(request, "date of birth")
+        return _response(suggested=[_suggest(field, value), _suggest(date_field, date_value)])
 
-    def reasoner(fields, information):
-        return _response(
-            suggested=[_mapping("name", value=information["name"], field_type="text",
-                                selector="#name", label="Name")],
-            missing=[_mapping("dob", status="missing", field_type="date", selector="#dob")],
-            ambiguous=[_mapping("gender", status="ambiguous", field_type="select", selector="#gender")],
-            manual=[_mapping(None, status="manual_handling", selector="#other")],
+    result = _adapter(reason).adapt(_fields(), _information())
+    assert result["values"] == {"full_name": "Alice Example", "dob": "2001-02-03"}
+    mapping = result["response"]["suggested_mappings"][0]
+    assert mapping["value_ref"].startswith("value_")
+    assert result["response"]["all_mappings"] == result["response"]["suggested_mappings"]
+    assert mapping["value"] is None
+    assert mapping["selector"] is None
+
+
+def test_contract_v1_request_renames_safe_metadata_and_validation_only():
+    captured: dict[str, Any] = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        return _response()
+
+    fields = _fields()
+    fields.append({
+        "id": "private-radio-id", "name": "category", "label": "Category",
+        "type": "radio", "tag": "input", "selector": "#private-radio-selector",
+        "required": True, "disabled": False, "read_only": False, "multiple": False,
+        "options": [], "constraints": {},
+    })
+    _adapter(reason).adapt(fields, _information())
+
+    assert set(captured) == {"fields", "user_values", "context"}
+    assert all(set(item) == {
+        "field_id", "label", "field_type", "required", "metadata", "validation", "options",
+    } for item in captured["fields"])
+    radio = next(item for item in captured["fields"] if item["field_type"] == "radio")
+    assert radio["metadata"]["supported"] is False
+    assert radio["validation"]["supported_type"] is False
+    consent = next(item for item in captured["fields"] if item["metadata"]["consent_control"])
+    assert consent["metadata"]["sensitive"] is False
+    assert consent["validation"]["requires_explicit_consent"] is True
+    serialized = json.dumps(captured, ensure_ascii=False).casefold()
+    for private in (
+        "alice example", "2001-02-03", "private-password", "private-radio-id",
+        "#private-radio-selector", "private-dom-id-name", "private-name-selector",
+    ):
+        assert private not in serialized
+    assert '"value":"f"' not in serialized
+
+
+def test_contract_v1_statuses_normalize_across_categories_and_all_mappings():
+    fields = _fields()
+    fields.extend([
+        {
+            "id": "private-course-id", "name": "course_title", "label": "Course title",
+            "type": "text", "tag": "input", "selector": "#private-address-selector",
+            "required": True, "disabled": False, "read_only": False, "multiple": False,
+            "options": [], "constraints": {},
+        },
+        {
+            "id": "private-radio-id", "name": "category", "label": "Category",
+            "type": "radio", "tag": "input", "selector": "#private-radio-selector",
+            "required": False, "disabled": False, "read_only": False, "multiple": False,
+            "options": [], "constraints": {},
+        },
+    ])
+
+    def reason(request):
+        name_field = _field_by_label(request, "Applicant's Full Name")
+        name_value = _value_by_label(request, "full name")
+        missing_field = request["fields"][4]
+        date_field = _field_by_label(request, "Date of Birth")
+        radio_field = request["fields"][5]
+        response = _response(
+            suggested=[_suggest(name_field, name_value)],
+            missing=[{
+                "target_field": missing_field["field_id"],
+                "field_id": missing_field["field_id"],
+                "value_ref": None,
+                "option_ref": None,
+                "status": "missing_value",
+                "field_type": "text",
+            }],
+            ambiguous=[{
+                "target_field": date_field["field_id"],
+                "field_id": date_field["field_id"],
+                "value_ref": None,
+                "option_ref": None,
+                "status": "ambiguous",
+                "field_type": "date",
+            }],
+            manual=[{
+                "target_field": radio_field["field_id"],
+                "field_id": radio_field["field_id"],
+                "value_ref": None,
+                "option_ref": None,
+                "status": "unsupported",
+                "field_type": "radio",
+            }],
             ready=False,
         )
+        response["suggested_mappings"][0]["status"] = "mapped"
+        response["all_mappings"] = [
+            item for category in (
+                "suggested_mappings", "missing_fields", "ambiguous_mappings", "manual_handling"
+            ) for item in response[category]
+        ]
+        response["all_mappings"].reverse()
+        return response
 
-    result = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble).adapt(
-        [field], {"name": "Some citizen value"}
-    )
+    result = _adapter(reason, fields=fields).adapt(fields, _information())
     response = result["response"]
-    assert len(response["suggested_mappings"]) == 1
-    assert len(response["missing_fields"]) == 1
-    assert len(response["ambiguous_mappings"]) == 1
-    assert len(response["manual_handling"]) == 1
-    assert response["all_mappings"] == (
-        response["suggested_mappings"]
-        + response["missing_fields"]
-        + response["ambiguous_mappings"]
-        + response["manual_handling"]
-    )
-    assert result["ready_for_review"] is False
+    assert result["values"] == {"full_name": "Alice Example"}, result["issues"]
+    assert response["suggested_mappings"][0]["status"] == "suggested"
+    assert response["missing_fields"][0]["status"] == "missing"
+    assert response["ambiguous_mappings"][0]["status"] == "ambiguous"
+    assert response["manual_handling"][0]["status"] == "manual_handling"
+    assert response["all_mappings"] == [
+        *response["suggested_mappings"], *response["missing_fields"],
+        *response["ambiguous_mappings"], *response["manual_handling"],
+    ]
+    assert response["missing_fields"][0]["value_ref"] is None
+    assert response["suggested_mappings"][0]["value_ref"].startswith("value_")
 
 
-def test_invalid_schema_response_fails_closed_without_fill_values():
-    class RejectingSchema:
-        @classmethod
-        def model_validate(cls, value):
-            raise ValueError("details may contain data")
+def test_contract_v1_select_with_no_option_ref_resolves_only_exact_private_option():
+    captured: dict[str, Any] = {}
 
-    field = {"name": "name", "id": "name", "type": "text", "tag": "input", "selector": "#name"}
-    result = DOMAIAdapter(
-        lambda fields, information: {"invalid": True},
-        response_model=RejectingSchema,
-    ).adapt([field], {"name": "Some citizen value"})
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        field = _field_by_label(request, "Sex")
+        value = _value_by_label(request, "Sex")
+        response = _response(suggested=[_suggest(field, value, option_ref=None)])
+        response["suggested_mappings"][0]["status"] = "mapped"
+        response["all_mappings"] = copy.deepcopy(response["suggested_mappings"])
+        return response
+
+    result = _adapter(reason).adapt(_fields(), dict(_information(), gender="Female"))
+    assert result["values"] == {"gender": "f"}
+    mapping = result["response"]["suggested_mappings"][0]
+    assert mapping["value_ref"] == _value_by_label(captured, "Sex")["value_ref"]
+    assert mapping["option_ref"].startswith("option_")
+
+
+@pytest.mark.parametrize(
+    ("option_labels", "user_value", "expected_issue"),
+    [
+        (["Same", "Same"], "Same", "ambiguous_option"),
+        (["Male", "Female"], "Unknown", "no_matching_option"),
+    ],
+)
+def test_contract_v1_option_ref_none_keeps_ambiguous_or_unmatched_values_manual(
+    option_labels, user_value, expected_issue
+):
+    fields = _fields()
+    fields[2]["options"] = [
+        {"value": "option-a", "label": option_labels[0], "disabled": False},
+        {"value": "option-b", "label": option_labels[1], "disabled": False},
+    ]
+
+    def reason(request):
+        field = _field_by_label(request, "Sex")
+        value = _value_by_label(request, "Sex")
+        response = _response(suggested=[_suggest(field, value, option_ref=None)])
+        response["suggested_mappings"][0]["status"] = "mapped"
+        response["all_mappings"] = copy.deepcopy(response["suggested_mappings"])
+        return response
+
+    result = _adapter(reason).adapt(copy.deepcopy(fields), dict(_information(), gender=user_value))
+    assert result["values"] == {}
+    assert result["response"]["suggested_mappings"] == []
+    assert result["response"]["manual_handling"]
+    assert result["issues"][0]["code"] == expected_issue
+
+
+@pytest.mark.parametrize("include_option_ref", [False, True])
+def test_contract_v1_duplicate_enabled_options_with_same_value_remain_ambiguous(
+    include_option_ref,
+):
+    fields = _fields()
+    fields[2]["options"] = [
+        {"value": "shared-value", "label": "First choice", "disabled": False},
+        {"value": "shared-value", "label": "Second choice", "disabled": False},
+    ]
+
+    def reason(request):
+        field = _field_by_label(request, "Sex")
+        value = _value_by_label(request, "Sex")
+        option_ref = field["options"][0]["option_ref"] if include_option_ref else None
+        response = _response(suggested=[_suggest(field, value, option_ref=option_ref)])
+        response["suggested_mappings"][0]["status"] = "mapped"
+        response["all_mappings"] = copy.deepcopy(response["suggested_mappings"])
+        return response
+
+    result = _adapter(reason).adapt(copy.deepcopy(fields), dict(_information(), gender="shared-value"))
+    assert result["values"] == {}
+    assert result["response"]["suggested_mappings"] == []
+    assert result["response"]["manual_handling"]
+    assert result["issues"][0]["code"] == "ambiguous_option"
+
+
+def test_contract_v1_disabled_matching_option_is_not_resolved_without_option_ref():
+    captured: dict[str, Any] = {}
+
+    def reason(request):
+        captured.update(copy.deepcopy(request))
+        field = _field_by_label(request, "Sex")
+        value = _value_by_label(request, "Sex")
+        response = _response(suggested=[_suggest(field, value, option_ref=None)])
+        response["suggested_mappings"][0]["status"] = "mapped"
+        response["all_mappings"] = copy.deepcopy(response["suggested_mappings"])
+        return response
+
+    result = _adapter(reason).adapt(_fields(), dict(_information(), gender="Unavailable"))
+    assert result["values"] == {}
+    assert result["response"]["suggested_mappings"] == []
+    assert result["response"]["manual_handling"]
+    assert result["issues"][0]["code"] == "no_matching_option"
+    serialized = json.dumps(captured, ensure_ascii=False).casefold()
+    assert "unavailable" not in serialized
+    assert '"value":"x"' not in serialized
+
+
+@pytest.mark.parametrize("bad_status", ["invented", "", None, 3])
+def test_contract_v1_unknown_or_malformed_mapping_status_fails_closed(bad_status):
+    def reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        response = _response(suggested=[_suggest(field, value)])
+        response["suggested_mappings"][0]["status"] = bad_status
+        response["all_mappings"] = copy.deepcopy(response["suggested_mappings"])
+        return response
+
+    result = _adapter(reason).adapt(_fields(), _information())
     assert result["status"] == "error"
     assert result["values"] == {}
     assert result["issues"][0]["code"] == "invalid_ai_response"
-    assert "Some citizen value" not in str(result)
 
 
-def test_missing_ai_package_requires_schema_injection_and_never_skips_validation(monkeypatch):
-    import builtins
+def test_contract_v1_inconsistent_all_mappings_fails_closed():
+    def reason(request):
+        field = _field_by_label(request, "Applicant's Full Name")
+        value = _value_by_label(request, "full name")
+        response = _response(suggested=[_suggest(field, value)])
+        response["all_mappings"] = []
+        return response
 
-    original_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "backend.ai.common.schemas":
-            raise ImportError("simulated missing package")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
-    called = False
-
-    def reasoner(fields, information):
-        nonlocal called
-        called = True
-        return _response()
-
-    result = DOMAIAdapter(reasoner).adapt([field], {"name": "Some value"})
-    assert called is False
+    result = _adapter(reason).adapt(_fields(), _information())
     assert result["status"] == "error"
     assert result["values"] == {}
-    assert result["issues"][0]["code"] == "response_schema_unavailable"
+    assert result["issues"][0]["code"] == "invalid_ai_response"
 
 
-def test_lazy_schema_import_adds_repo_root_when_started_from_backend(monkeypatch):
-    import builtins
+def test_ready_for_review_does_not_submit_without_confirmation(monkeypatch):
+    class _FakeOrchestrator:
+        submit_calls = 0
 
-    repository_root = Path(__file__).resolve().parents[2]
-    backend_directory = repository_root / "backend"
-    monkeypatch.chdir(backend_directory)
-    monkeypatch.setattr(sys, "path", [str(backend_directory)])
-    original_import = builtins.__import__
+        async def ready_for_submission(self):
+            return {"ready": True}
 
-    def observe_schema_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "backend.ai.common.schemas":
-            assert str(repository_root) in sys.path
-            raise ImportError("Member 4 package absent in this checkout")
-        return original_import(name, globals, locals, fromlist, level)
+        async def submit(self, authorization):
+            assert authorization is not None
+            self.submit_calls += 1
+            return {"success": True, "reference": None, "portal_message": "demo"}
 
-    monkeypatch.setattr(builtins, "__import__", observe_schema_import)
-    adapter = DOMAIAdapter(lambda fields, information: {})
-    with pytest.raises(ImportError, match="FormMappingResponse schema is not merged"):
-        adapter._resolve_response_model()
+    async def scenario():
+        store = InMemorySessionStore()
+        state = await store.create_session()
+        pending = await store.create_pending_confirmation(state.session_id, expected_revision=0)
+        fake = _FakeOrchestrator()
+        monkeypatch.setattr("app.workflow_router.get_or_create_orchestrator", lambda _sid: fake)
+        router = WorkflowRouter(store, response_model=_ResponseSchema)
 
+        denied = await router._handle_user_confirm(
+            state.session_id, "request-denied", {"confirmation_id": "wrong-token"}
+        )
+        assert denied["event"] == "error"
+        assert denied["data"]["code"] == "invalid_confirmation"
+        assert fake.submit_calls == 0
 
-def test_async_entrypoint_dispatches_adapter_through_worker_thread_api(monkeypatch):
-    dispatched: list[Any] = []
-    field = {
-        "name": "name", "id": "name", "label": "Name", "type": "text",
-        "tag": "input", "selector": "#name", "required": False,
-    }
+        confirmation_id = pending.pending_confirmation.confirmation_id
+        accepted = await router._handle_user_confirm(
+            state.session_id,
+            "request-accepted",
+            {"confirmation_id": confirmation_id, "expected_draft_revision": 0},
+        )
+        assert accepted["event"] == "form.confirm_result"
+        assert fake.submit_calls == 1
 
-    def reasoner(fields, information):
-        return _response(suggested=[_mapping(
-            "name", value=information["name"], field_type="text",
-            selector="#name", label="Name",
-        )])
-
-    adapter = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble)
-
-    async def fake_to_thread(function, *args, **kwargs):
-        dispatched.append(function)
-        return function(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
-    coroutine = adapter.adapt_in_worker_thread([field], {"name": "Some value"})
-    with pytest.raises(StopIteration) as completed:
-        coroutine.send(None)
-    result = completed.value.value
-    assert result["status"] == "ok"
-    assert dispatched == [adapter.adapt]
-    assert inspect.iscoroutinefunction(adapter.adapt_in_worker_thread)
-
-
-def test_synchronous_entrypoint_refuses_to_run_inside_event_loop(monkeypatch):
-    called = False
-
-    def reasoner(fields, information):
-        nonlocal called
-        called = True
-        return _response()
-
-    adapter = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble)
-    monkeypatch.setattr(asyncio, "get_running_loop", lambda: object())
-    result = adapter.adapt([], {})
-    assert result["status"] == "error"
-    assert result["issues"][0]["code"] == "sync_call_inside_event_loop"
-    assert called is False
-
-
-def test_synchronous_entrypoint_refuses_to_run_inside_genuine_async_event_loop():
-    called = False
-
-    def reasoner(fields, information):
-        nonlocal called
-        called = True
-        return _response()
-
-    adapter = DOMAIAdapter(reasoner, response_model=_ResponseSchemaDouble)
-
-    async def call_adapt_in_coroutine():
-        return adapter.adapt([], {})
-
-    result = asyncio.run(call_adapt_in_coroutine())
-    assert result["status"] == "error"
-    assert result["issues"][0]["code"] == "sync_call_inside_event_loop"
-    assert called is False
-
-
-def test_adapter_has_no_page_or_submission_action():
-    assert "page" not in inspect.signature(DOMAIAdapter.adapt).parameters
-    assert not hasattr(DOMAIAdapter, "submit")
+    asyncio.run(scenario())

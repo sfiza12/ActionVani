@@ -298,6 +298,98 @@ def test_draft_change_invalidates_confirmation_for_previous_draft_revision():
     asyncio.run(scenario())
 
 
+def test_submission_authorization_is_bound_to_session_revision_and_single_use():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(application_draft={"name": "Example"})
+        waiting = await store.create_pending_confirmation(
+            session.session_id, expected_revision=session.revision
+        )
+        _state, authorization = await store.consume_pending_confirmation_for_submission(
+            session.session_id,
+            confirmation_id=waiting.pending_confirmation.confirmation_id,
+            expected_draft_revision=session.draft_revision,
+        )
+
+        assert authorization.consume("another-session", session.draft_revision) is False
+        assert authorization.consume(session.session_id, session.draft_revision) is True
+        assert authorization.consume(session.session_id, session.draft_revision) is False
+
+    asyncio.run(scenario())
+
+
+def test_submission_authorization_is_revoked_by_draft_or_status_change():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session(application_draft={"name": "Example"})
+        waiting = await store.create_pending_confirmation(
+            session.session_id, expected_revision=session.revision
+        )
+        consumed, authorization = await store.consume_pending_confirmation_for_submission(
+            session.session_id,
+            confirmation_id=waiting.pending_confirmation.confirmation_id,
+        )
+        updated = await store.update_session(
+            session.session_id,
+            SessionUpdate(application_draft_patch={"name": "Changed"}),
+            expected_revision=consumed.revision,
+        )
+        assert updated.draft_revision == session.draft_revision + 1
+        assert authorization.consume(session.session_id, updated.draft_revision) is False
+
+        # A distinct authorization is also revoked by any later workflow state change.
+        waiting = await store.create_pending_confirmation(
+            session.session_id, expected_revision=updated.revision
+        )
+        consumed, second_authorization = await store.consume_pending_confirmation_for_submission(
+            session.session_id,
+            confirmation_id=waiting.pending_confirmation.confirmation_id,
+        )
+        await store.update_session(
+            session.session_id,
+            SessionUpdate(status=SessionStatus.CANCELLED),
+            expected_revision=consumed.revision,
+        )
+        assert second_authorization.consume(session.session_id, updated.draft_revision) is False
+
+    asyncio.run(scenario())
+
+
+def test_submission_authorization_expires_with_its_session():
+    async def scenario():
+        clock = FakeClock()
+        store = InMemorySessionStore(idle_timeout=timedelta(seconds=30), clock=clock)
+        session = await store.create_session()
+        waiting = await store.create_pending_confirmation(
+            session.session_id, expected_revision=session.revision
+        )
+        _state, authorization = await store.consume_pending_confirmation_for_submission(
+            session.session_id,
+            confirmation_id=waiting.pending_confirmation.confirmation_id,
+        )
+        clock.advance(timedelta(seconds=31))
+        assert authorization.consume(session.session_id, session.draft_revision) is False
+
+    asyncio.run(scenario())
+
+
+def test_deleting_session_revokes_outstanding_submission_authorization():
+    async def scenario():
+        store = InMemorySessionStore()
+        session = await store.create_session()
+        waiting = await store.create_pending_confirmation(
+            session.session_id, expected_revision=session.revision
+        )
+        _state, authorization = await store.consume_pending_confirmation_for_submission(
+            session.session_id,
+            confirmation_id=waiting.pending_confirmation.confirmation_id,
+        )
+        assert await store.delete_session(session.session_id) is True
+        assert authorization.consume(session.session_id, session.draft_revision) is False
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "credential_key",
     [
@@ -321,6 +413,27 @@ def test_application_draft_rejects_credential_fields_recursively(credential_key:
             )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "misleading_value",
+    [
+        "Authorization: Bearer synthetic-secret-token-123456789",
+        "OTP: 839214",
+        "Password: synthetic-secret-value",
+        "API key=synthetic-key-value",
+        "session token: synthetic-session-secret",
+        "CAPTCHA response: synthetic-captcha-value",
+        "cookie: session=synthetic-session-secret",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturevalue123",
+        "-----BEGIN PRIVATE KEY-----",
+    ],
+)
+def test_application_draft_rejects_recognized_secrets_under_generic_keys(misleading_value):
+    with pytest.raises(ValueError, match="cannot contain credential-like values"):
+        from app.session_models import validate_application_draft
+
+        validate_application_draft({"notes": misleading_value})
 
 
 def test_expired_or_unknown_session_cannot_be_updated():

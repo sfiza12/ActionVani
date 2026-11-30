@@ -3,14 +3,14 @@ ActionVani – FastAPI Backend
 Member 3: Backend Foundation
 
 This is the main entry point for the ActionVani backend server.
-It exposes two HTTP endpoints and a minimal WebSocket prototype:
+It exposes two HTTP endpoints and the session workflow WebSocket:
 
   GET /         → General project information
   GET /health   → Health check to confirm the server is running
-  WS /ws/session → Validate and echo proposed session envelopes
+  WS /ws/session → Create an in-memory session and dispatch validated workflow envelopes
 
-Browser automation remains a reusable module and is not connected to the
-WebSocket. AI and speech interfaces remain future work.
+Browser automation is connected for the local demo fixture. Speech, intent,
+OCR upload, durable session recovery, and live portal submission are not exposed.
 """
 
 import asyncio
@@ -56,9 +56,9 @@ async def lifespan(application: FastAPI):
 app = FastAPI(
     title="ActionVani Backend",
     description=(
-        "Voice-driven agentic execution engine for Digital India public services. "
-        "This backend orchestrates speech processing, AI reasoning, and "
-        "browser automation to help citizens complete government portal applications."
+        "FastAPI session workflow and controlled local browser demo. "
+        "Speech, intent, OCR upload, durable recovery, and live portal submission "
+        "are not currently exposed."
     ),
     version="0.1.0",
     lifespan=lifespan,

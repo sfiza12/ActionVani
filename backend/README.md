@@ -63,11 +63,14 @@ playwright install chromium
 
 ## Running Tests
 
-Run the full backend and AI test suite (222 tests):
+Run the M3 backend test suite:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/ ai/tests/ -v
+.\.venv\Scripts\python.exe -m pytest tests/ -q
 ```
+
+`backend/ai/` is owned by Member 4. Do not treat its tests or availability as
+part of the isolated M3 backend suite.
 
 ---
 
@@ -116,25 +119,49 @@ The WebSocket endpoint enforces the strict 4-key JSON envelope:
 ### Supported Events:
 
 1. **`session.start`** (Client -> Server):
-   - Requests session initialization. Returns `session.ready` with active `session_id`.
+   - Requests session initialization. The server generates and returns the active
+     `session_id` in `session.ready`; the client placeholder is ignored.
 2. **`user.text.submit`** (Client -> Server):
    - Merges citizen data into `application_draft` and increments `draft_revision`.
 3. **`form.navigate`** (Client -> Server):
-   - Navigates Playwright to the portal URL (defaults to `test_form.html`).
+   - Navigates Playwright subject to the backend allowlist. This event is currently
+     accepted for the demo but is not yet a formally approved shared client contract.
 4. **`form.extract`** (Client -> Server):
-   - Extracts all input, select, and textarea fields from the DOM without reading values.
+   - Returns filtered field metadata. This event is currently accepted for the demo
+     but is not yet a formally approved shared client contract.
 5. **`form.fill`** (Client -> Server):
-   - Invokes Member 4 AI reasoning (`process_form_fields`), maps fields, fills form, validates controls, and issues a pending `confirmation_id`.
-6. **`user.confirm`** (Client -> Server):
-   - Atomically verifies and consumes the confirmation token, then clicks submit. Replay attempts are rejected.
+   - Uses the injected M3 demo reasoner by default, validates opaque mappings,
+     fills supported controls and checks browser-native validation. It does not
+     currently invoke Member 4's reasoner.
+6. **`form.validate`** (Client -> Server):
+   - Accepted by the backend, but not part of the current Flutter request flow.
+7. **`user.confirm`** (Client -> Server):
+   - Atomically consumes a backend-issued one-use authorization and revalidates
+     the local fixture before simulated submission. Replay attempts are rejected.
+
+The backend also returns `error` envelopes for unsupported events and structured
+workflow failures. Malformed or out-of-sequence messages close with WebSocket
+policy code `1008`.
 
 ---
 
 ## Security & Safety Invariants
 
-1. **No Sensitive Data Leaks:** Passwords, OTPs, and Aadhaar numbers are never logged or stored in plain session records.
-2. **Value-Free DOM Extraction:** `DOMExtractor` extracts control definitions and options; it deliberately never reads or returns live values entered into webpage fields.
-3. **Explicit Confirmation Required:** Applications can never be submitted without an active, unconsumed confirmation token issued by the backend.
-4. **Single-Use Confirmation Tokens:** `consume_pending_confirmation` verifies and clears tokens atomically under a lock. Replaying a used token fails immediately.
-5. **Human-Controlled Security Challenges:** CAPTCHA and OTP solving are deliberately kept under human user control.
-6. **Domain Allowlisting:** `SecurityPolicy` limits Playwright navigation to approved government domains and local test fixtures.
+1. **Sensitive-data minimization:** The backend avoids logging request bodies and
+   uses heuristic checks for known credentials. Ordinary draft information is
+   held in process memory; this is not a zero-retention or encryption guarantee.
+2. **Value-free AI mapping request:** M3 sends opaque field/value/option references
+   to the injected reasoner, not actual citizen values. The session draft itself
+   remains in process memory.
+3. **Explicit confirmation:** The workflow requires a backend-issued, single-use
+   authorization and fresh validation before the local fixture can be submitted.
+4. **Local-only submission:** Automatic submission is limited to the exact
+   `backend/test_form.html` fixture. It does not submit a government application
+   or produce an official receipt.
+5. **Security challenges:** CAPTCHA and OTP controls are not automated.
+6. **Navigation policy:** The default allowlist is `*.gov.in` and `*.nic.in`;
+   loopback hosts require explicit configuration (used by local tests), and the
+   one approved local fixture requires explicit file-scheme enablement.
+7. **Deployment status:** The WebSocket endpoint currently has no authentication
+   or origin policy. Do not expose it as a production service without an approved
+   identity, access-control, and deployment design.

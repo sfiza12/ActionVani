@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import copy
 import math
-import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.sensitive_data import contains_restricted_secret, is_restricted_key
 
 
 class SessionStatus(str, Enum):
@@ -137,51 +138,9 @@ class SessionUpdate(BaseModel):
         return self
 
 
-_CREDENTIAL_KEY_TOKENS = {
-    "auth",
-    "authorization",
-    "bearer",
-    "credential",
-    "credentials",
-    "mfa",
-    "mpin",
-    "otp",
-    "passcode",
-    "passphrase",
-    "password",
-    "passwd",
-    "pin",
-    "private",
-    "pwd",
-    "secret",
-    "token",
-    "totp",
-}
-_CREDENTIAL_KEY_MARKERS = (
-    "password",
-    "passwd",
-    "credential",
-    "authorization",
-    "bearer",
-    "secret",
-    "token",
-    "apikey",
-    "privatekey",
-)
-
-
 def _is_credential_key(key: str) -> bool:
-    # Split camelCase and punctuation so names such as accessToken and
-    # one_time_password are caught as well as plain password/otp keys.
-    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key)
-    tokens = set(re.findall(r"[a-z0-9]+", separated.casefold()))
-    compact = "".join(tokens)
-    if tokens & _CREDENTIAL_KEY_TOKENS:
-        return True
-    key_pairs = ({"api", "key"}, {"private", "key"}, {"client", "key"})
-    if any(pair.issubset(tokens) for pair in key_pairs):
-        return True
-    return any(marker in compact for marker in _CREDENTIAL_KEY_MARKERS)
+    """Backward-compatible helper backed by the shared restricted-key policy."""
+    return is_restricted_key(key)
 
 
 def validate_application_draft(value: Any) -> dict[str, Any]:
@@ -197,7 +156,11 @@ def validate_application_draft(value: Any) -> dict[str, Any]:
 
 
 def _validate_json_value(value: Any, ancestors: set[int]) -> None:
-    if value is None or isinstance(value, (str, bool, int)):
+    if isinstance(value, str):
+        if contains_restricted_secret(value):
+            raise ValueError("application_draft cannot contain credential-like values")
+        return
+    if value is None or isinstance(value, (bool, int)):
         return
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -214,7 +177,7 @@ def _validate_json_value(value: Any, ancestors: set[int]) -> None:
                 if not isinstance(key, str):
                     raise ValueError("application_draft keys must be strings")
                 if _is_credential_key(key):
-                    raise ValueError("application_draft cannot contain credentials")
+                    raise ValueError("application_draft cannot contain credentials or authentication artifacts")
                 _validate_json_value(child, ancestors)
         finally:
             ancestors.remove(identity)
