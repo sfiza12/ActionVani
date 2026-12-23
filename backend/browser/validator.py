@@ -172,14 +172,39 @@ class FormValidator:
         values_match = not unmatched and not requested_inspection_failed and all(
             result["matches_requested"] is not False for result in field_results
         )
+
+        portal_alerts: List[str] = []
+        try:
+            raw_alerts = self.page.evaluate(
+                """() => {
+                    const els = Array.from(document.querySelectorAll(
+                        '[role="alert"], .notice-box-error, .field-error, .invalid-feedback'
+                    ));
+                    return els
+                        .filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0)
+                        .map((el) => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim())
+                        .filter(Boolean);
+                }"""
+            )
+            if isinstance(raw_alerts, list):
+                seen: set[str] = set()
+                for msg in raw_alerts:
+                    clean = str(msg).strip()[:160]
+                    if clean and clean not in seen:
+                        seen.add(clean)
+                        portal_alerts.append(clean)
+        except Exception:
+            pass
+
         return {
-            "valid": not invalid_fields and not unmatched,
+            "valid": not invalid_fields and not unmatched and not portal_alerts,
             "native_valid": native_valid,
             "required_valid": required_valid,
             "values_match_requested": values_match,
             "fields": field_results,
             "invalid_fields": invalid_fields,
             "unmatched_requested_fields": unmatched,
+            "portal_alerts": portal_alerts,
             "scope_note": (
                 "This checks required fields and native HTML constraints only; "
                 "it does not verify government-specific business rules."

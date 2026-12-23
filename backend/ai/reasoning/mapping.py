@@ -110,7 +110,7 @@ SEMANTIC_IDENTITY_USER_KEYS: Dict[SemanticIdentity, Tuple[str, ...]] = {
     ),
     SemanticIdentity.CURRENT_ADDRESS: (
         "current_address", "present_address", "communication_address",
-        "postal_address", "residence_address",
+        "postal_address", "residence_address", "address",
     ),
     SemanticIdentity.PERSONAL_INCOME: (
         "personal_income", "applicant_income", "own_income",
@@ -1113,10 +1113,10 @@ def _process_single_v1_field(
             continue
 
         desc_sem_id = _get_descriptor_semantic_identity(uv)
+        norm_label = normalize_user_key(uv.source_label)
         if desc_sem_id and desc_sem_id not in (SemanticIdentity.CONFLICT, SemanticIdentity.UNKNOWN):
             if desc_sem_id == sem_id:
                 # Check whether source_label is exact primary key or approved alias
-                norm_label = normalize_user_key(uv.source_label)
                 approved_keys = SEMANTIC_IDENTITY_USER_KEYS.get(sem_id, ())
                 primary_keys = [normalize_user_key(ak) for ak in approved_keys[:2]] if approved_keys else []
                 if norm_label in primary_keys:
@@ -1124,6 +1124,14 @@ def _process_single_v1_field(
                 else:
                     method = MatchMethod.APPROVED_ALIAS
                 matching_descriptors.append((uv, method))
+        elif (
+            norm_label in {"address", "current_residence"}
+            and (
+                sem_id == SemanticIdentity.CURRENT_ADDRESS
+                or normalize_user_key(field.label) in {"current_address", "current_residence", "address", "residential_address"}
+            )
+        ):
+            matching_descriptors.append((uv, MatchMethod.APPROVED_ALIAS))
         elif sem_id in (SemanticIdentity.UNKNOWN, SemanticIdentity.COMMENTARY_FREE_TEXT):
             # Fallback to direct key matching between descriptor source_label and field_id/label
             norm_label = normalize_user_key(uv.source_label)

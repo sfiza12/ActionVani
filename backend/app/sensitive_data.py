@@ -51,6 +51,8 @@ def is_restricted_key(value: Any) -> bool:
     normalized = normalize_identifier(value)
     tokens = set(normalized.split("_"))
     compact = normalized.replace("_", "")
+    if "pin_code" in normalized or compact.endswith("pincode"):
+        tokens.discard("pin")
     if tokens & _RESTRICTED_KEY_TOKENS or compact in _RESTRICTED_KEY_COMPOUNDS:
         return True
     if "session" in tokens and tokens & {"id", "key", "secret", "token", "cookie"}:

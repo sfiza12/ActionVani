@@ -104,15 +104,16 @@ def detect_audio_language(
         return SupportedLanguage.EN
 
 
-def transcribe_audio(audio_path: str) -> dict:
+def transcribe_audio(audio_path: str, language: Optional[str] = None) -> dict:
     """
     Transcribe vernacular citizen speech into text.
 
     Agreed frozen integration contract with Member 3:
-        transcribe_audio(audio_path: str) -> dict
+        transcribe_audio(audio_path: str, language: Optional[str] = None) -> dict
 
     Args:
         audio_path: Path string to the audio or video recording.
+        language: Optional language hint ('en', 'hi', 'kn').
 
     Returns:
         dict: TranscriptionResponse-compliant dictionary.
@@ -122,7 +123,7 @@ def transcribe_audio(audio_path: str) -> dict:
         AIFileError: If file has an unsupported extension or does not exist.
         AIProcessingError: If real model inference fails.
     """
-    return _transcribe_audio_internal(audio_path=audio_path, language=None)
+    return _transcribe_audio_internal(audio_path=audio_path, language=language)
 
 
 def _transcribe_audio_internal(audio_path: str, language: Optional[str] = None) -> dict:

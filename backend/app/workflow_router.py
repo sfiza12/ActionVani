@@ -6,6 +6,7 @@ and validates the envelope) and WorkflowOrchestrator (which runs Playwright).
 Event-name policy:
 - session.start / session.ready – handled exclusively by SessionManager.
 - user.text.submit              – agreed integration contract (Member 2 guide).
+- client.text.test              – bounded, non-persisted connectivity acknowledgment.
 - user.confirm                  – agreed integration contract (Member 2 guide).
 - form.navigate / form.extract / form.fill / form.validate are proposed events
   accepted by this router but are NOT part of the current Flutter client
@@ -26,6 +27,20 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from app.ai_bridge import classify_user_intent
+from app.banking_service import (
+    is_approved_synthetic_banking_fixture,
+    is_encrypted_transport,
+    is_synthetic_demo_banking_allowed,
+)
+from app.candidate_resolver import (
+    _normalize_canonical_date,
+    build_section_candidate_values,
+)
+from app.nl_extractor import extract_conversational_fields
+from app.profile_store import profile_store
+from app.receipt_store import receipt_store
+from app.requirement_engine import evaluate_requirements
 from app.session_models import SessionStatus, SessionUpdate
 from app.session_protocol import SessionEnvelope
 from app.session_store import (
@@ -35,6 +50,8 @@ from app.session_store import (
     validate_application_draft,
 )
 from app.sensitive_data import contains_restricted_secret, is_sensitive_field_identifier
+from app.workflow_commands import parse_workflow_command
+from browser.security import SecurityPolicy, get_demo_portal_config
 from app.workflow_orchestrator import (
     OrchestratorConfigurationError,
     close_orchestrator,
@@ -45,7 +62,16 @@ from app.workflow_orchestrator import (
 logger = logging.getLogger("actionvani.workflow_router")
 
 # Local demo form.
-_DEMO_FORM_URI = (Path(__file__).parent.parent / "test_form.html").resolve()
+_DEMO_FORM_URI = (Path(__file__).parent.parent / "demo_scholarship_form.html").resolve()
+
+
+def _to_iso_date_str(val: str) -> str:
+    m = re.fullmatch(r"\s*(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\s*", val)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    return val.strip()
 
 # Make the shared backend.ai package importable both when started from the
 # repository root and when uvicorn is started from the backend directory.
@@ -106,6 +132,10 @@ def _make_fallback_reasoning():
             return "date"
         if "gender" in normalized or "sex" in normalized:
             return "gender"
+        if "address" in normalized:
+            return "address"
+        if "study mode" in normalized or "studymode" in normalized:
+            return "study_mode"
         if any(word in normalized for word in ("agreement", "consent", "terms", "agree")):
             return "agreement"
         if "name" in normalized or "applicant details" in normalized:
@@ -255,6 +285,70 @@ def _public_ai_issues(issues: Any) -> list[dict[str, str]]:
         "code": "mapping_needs_review",
         "message": "One or more form fields need manual review.",
     }]
+
+
+_ORDERED_CONVERSATIONAL_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("name", "full name", "What is your full name?"),
+    ("dob", "date of birth", "What is your date of birth? (e.g., 23 April 2002)"),
+    ("gender", "gender", "What is your gender? (Male, Female, or Other)"),
+)
+
+
+def _build_missing_field_prompt(
+    *,
+    citizen_info: Mapping[str, Any],
+    fill_results: Any,
+    ready_for_review: bool,
+) -> tuple[list[str], list[str], str | None, str | None]:
+    """Compute missing fields, manual-review fields, and the next conversational question."""
+    missing: list[str] = []
+    saved_labels: list[str] = []
+    next_q_map: dict[str, str] = {}
+
+    for key, label, question in _ORDERED_CONVERSATIONAL_FIELDS:
+        val = citizen_info.get(key)
+        if isinstance(val, str) and val.strip():
+            saved_labels.append(label)
+        else:
+            missing.append(key)
+            next_q_map[key] = question
+
+    manual_review: list[str] = []
+    if isinstance(fill_results, list):
+        for item in fill_results:
+            if not isinstance(item, Mapping):
+                continue
+            status = str(item.get("status") or "")
+            if status in {"unsupported", "unsupported_multiple_select"}:
+                manual_review.append("consent_or_manual_control")
+                break
+
+    if missing:
+        pending = missing[0]
+        question = next_q_map[pending]
+        if saved_labels:
+            joined = (
+                saved_labels[0]
+                if len(saved_labels) == 1
+                else ", ".join(saved_labels[:-1]) + f" and {saved_labels[-1]}"
+            )
+            verb = "is" if len(saved_labels) == 1 else "are"
+            next_question = f"Your {joined} {verb} saved. {question}"
+        else:
+            next_question = question
+        return missing, manual_review, pending, next_question
+
+    if manual_review or not ready_for_review:
+        if not manual_review:
+            manual_review.append("consent_or_manual_control")
+        return (
+            [],
+            manual_review,
+            None,
+            "Your full name, date of birth, and gender are saved. Manual consent review is required before submission.",
+        )
+
+    return [], [], None, None
 
 
 def _public_extracted_fields(fields: Any, draft: Any) -> list[dict[str, Any]]:
@@ -419,10 +513,18 @@ class WorkflowRouter:
         # This avoids repeatedly patching the store when the same user data is
         # used across multiple workflow steps.
         self._citizen_info: dict[str, dict[str, Any]] = {}
+        self._session_users: dict[str, str] = {}
+        self._session_intents: dict[str, str] = {}
+        self._session_uploaded_docs: dict[str, list[str]] = {}
+        self._session_transport_encrypted: dict[str, bool] = {}
 
     def close_session(self, sid: str) -> None:
         """Clear in-memory citizen information retained for workflow routing."""
         self._citizen_info.pop(sid, None)
+        self._session_users.pop(sid, None)
+        self._session_intents.pop(sid, None)
+        self._session_uploaded_docs.pop(sid, None)
+        self._session_transport_encrypted.pop(sid, None)
 
     async def handle_envelope(
         self, websocket: WebSocket, envelope: SessionEnvelope
@@ -460,12 +562,66 @@ class WorkflowRouter:
         sid = envelope.session_id
         rid = envelope.request_id
         data = envelope.data or {}
+        if websocket is not None:
+            self._session_transport_encrypted[sid] = is_encrypted_transport(
+                scheme=getattr(websocket.url, "scheme", None),
+                headers=getattr(websocket, "headers", None),
+                client_host=getattr(getattr(websocket, "client", None), "host", None),
+            )
 
         if event == "user.text.submit":
             return await self._handle_user_text_submit(sid, rid, data)
 
+        if event == "client.text.test":
+            return self._handle_client_text_test(sid, rid, data)
+
         if event == "user.confirm":
             return await self._handle_user_confirm(sid, rid, data)
+
+        if event == "user.consent":
+            return await self._handle_user_consent(sid, rid, data)
+
+        if event == "intent.classify":
+            return self._handle_intent_classify(sid, rid, data)
+
+        if event == "profile.preload":
+            return await self._handle_profile_preload(sid, rid, data)
+
+        if event == "form.upload_document":
+            return await self._handle_form_upload_document(sid, rid, data)
+
+        if event == "documents.execute":
+            return await self._handle_documents_execute(sid, rid, data)
+
+        if event == "bank.submit":
+            return await self._handle_bank_submit(sid, rid, data)
+
+        if event == "bank.manual_check":
+            return await self._handle_bank_manual_check(sid, rid, data)
+
+        if event == "preview.fetch":
+            return await self._handle_preview_fetch(sid, rid, data)
+
+        if event == "preview.confirm_review":
+            return await self._handle_preview_confirm_review(sid, rid, data)
+
+        if event == "captcha.verify":
+            return await self._handle_captcha_verify(sid, rid, data)
+
+        if event == "declaration.fetch":
+            return await self._handle_declaration_fetch(sid, rid, data)
+
+        if event == "declaration.accept":
+            return await self._handle_declaration_accept(sid, rid, data)
+
+        if event == "submission.execute":
+            return await self._handle_submission_execute(sid, rid, data)
+
+        if event == "receipt.retry_download":
+            return await self._handle_receipt_retry_download(sid, rid, data)
+
+        if event == "application.status_check":
+            return await self._handle_application_status_check(sid, rid, data)
 
         # --- Proposed internal events (pending full team agreement) -----------
         # These work for the demo but carry a note in the response.
@@ -475,6 +631,18 @@ class WorkflowRouter:
 
         if event == "form.navigate":
             return await self._handle_form_navigate(sid, rid, data, _PROPOSED_NOTE)
+
+        if event == "portal.login":
+            return await self._handle_portal_login(sid, rid, data)
+
+        if event == "section.execute":
+            return await self._handle_section_execute(sid, rid, data)
+
+        if event == "section.answer":
+            return await self._handle_section_answer(sid, rid, data)
+
+        if event == "workflow.control":
+            return await self._handle_workflow_control(sid, rid, data)
 
         if event == "form.extract":
             return await self._handle_form_extract(sid, rid, data, _PROPOSED_NOTE)
@@ -495,6 +663,58 @@ class WorkflowRouter:
     # ------------------------------------------------------------------
     # Agreed event handlers
     # ------------------------------------------------------------------
+
+    def _handle_intent_classify(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Classify a natural-language citizen request using Member 4's module."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        transcript = data.get("transcript")
+        if not isinstance(transcript, str) or not transcript.strip():
+            return _err(
+                rid, sid, "invalid_payload", "data.transcript must be a non-empty string."
+            )
+        try:
+            result = classify_user_intent(transcript)
+        except ValueError:
+            return _err(
+                rid,
+                sid,
+                "invalid_draft",
+                "Sensitive credentials cannot be processed through intent classification.",
+            )
+        if not result.get("clarification_required"):
+            intent_name = str(result.get("intent") or "")
+            self._session_intents[sid] = intent_name
+            if intent_name == "scholarship_application":
+                demo_portal = get_demo_portal_config()
+                if demo_portal.enabled:
+                    result = {
+                        **result,
+                        "demo_portal_enabled": True,
+                        "target_portal": "nssap",
+                    }
+        return _ok(rid, sid, "intent.classify_result", result)
+
+    @staticmethod
+    def _handle_client_text_test(
+        sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Acknowledge a non-sensitive connectivity test without storing it."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > 500:
+            return _err(
+                rid,
+                sid,
+                "invalid_payload",
+                "data.text must be a non-empty string of at most 500 characters.",
+            )
+        return _ok(rid, sid, "client.text.test_result", {
+            "message": "Message received successfully by ActionVani backend.",
+        })
 
     async def _handle_user_text_submit(
         self, sid: str, rid: str, data: Any
@@ -520,7 +740,8 @@ class WorkflowRouter:
         if not isinstance(revision, int):
             return _err(rid, sid, "invalid_revision", "data.revision must be an integer.")
 
-        # Determine patch: batch patch OR single field/value.
+        # Determine patch: batch patch, single field/value, or natural-language text.
+        extracted_keys: list[str] = []
         if "patch" in data:
             patch_raw = data["patch"]
             if not isinstance(patch_raw, dict):
@@ -532,10 +753,42 @@ class WorkflowRouter:
             if not isinstance(field, str) or not field.strip():
                 return _err(rid, sid, "invalid_payload", "data.field must be a non-empty string.")
             patch = {field: value}
+        elif isinstance(data.get("text"), str):
+            pending_field = (
+                data.get("pending_field")
+                if isinstance(data.get("pending_field"), str)
+                else None
+            )
+            nl_result = extract_conversational_fields(
+                data["text"], pending_field=pending_field
+            )
+            if nl_result["sensitive"]:
+                return _err(
+                    rid,
+                    sid,
+                    "invalid_draft",
+                    "The submitted information contains unsupported or restricted data.",
+                )
+            patch = nl_result["fields"]
+            if not patch:
+                state = await self._store.get_session(sid)
+                if state is None:
+                    return _err(rid, sid, "session_not_found", "Session not found or expired.")
+                return _ok(rid, sid, "user.text.submit_result", {
+                    "revision": state.revision,
+                    "draft_revision": state.draft_revision,
+                    "draft_changed": False,
+                    "idempotent": True,
+                    "extracted_fields": [],
+                    "collected_fields": sorted(state.application_draft.keys()),
+                    "clarification_required": True,
+                    "clarification_message": nl_result["clarification_message"],
+                })
+            extracted_keys = sorted(patch.keys())
         else:
             return _err(
                 rid, sid, "invalid_payload",
-                "data must contain either 'patch' (batch) or 'field'+'value' (single field)."
+                "data must contain 'patch', 'field'+'value', or 'text'."
             )
 
         # Validate the patch keys (credential check etc.)
@@ -577,6 +830,90 @@ class WorkflowRouter:
             "draft_revision": new_state.draft_revision,
             "draft_changed": draft_changed,
             "idempotent": not draft_changed,
+            "extracted_fields": extracted_keys or sorted(validated_patch.keys()),
+            "collected_fields": sorted(new_state.application_draft.keys()),
+            "draft_fields": dict(new_state.application_draft),
+            "clarification_required": False,
+        })
+
+    async def _handle_user_consent(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Apply explicit user consent and prepare pending confirmation when valid."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if data.get("confirmed") is not True:
+            return _err(
+                rid,
+                sid,
+                "consent_required",
+                "Explicit user consent (confirmed=true) is required.",
+            )
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        revision = data.get("revision")
+        if isinstance(revision, int) and revision != state.revision:
+            return _err(rid, sid, "stale_revision", "Session revision is stale.")
+
+        missing_fields, _, pending_field, next_question = _build_missing_field_prompt(
+            citizen_info=state.application_draft,
+            fill_results=[],
+            ready_for_review=False,
+        )
+        if missing_fields:
+            return _err(
+                rid,
+                sid,
+                "missing_required_fields",
+                next_question or f"Missing required field: {pending_field}.",
+            )
+
+        orch = get_or_create_orchestrator(sid)
+        consent_res = await orch.confirm_manual_consent(
+            confirmed=True, draft_revision=state.draft_revision
+        )
+        if not consent_res.get("valid", False):
+            return _err(
+                rid,
+                sid,
+                "consent_validation_failed",
+                "Consent could not be applied to the current form state.",
+            )
+
+        snap = await orch.capture_confirmation_state(
+            draft_revision=state.draft_revision
+        )
+        if not snap.get("success", False):
+            return _err(
+                rid,
+                sid,
+                "not_ready_for_confirmation",
+                "The form is not ready for confirmation.",
+            )
+
+        try:
+            new_state = await self._store.create_pending_confirmation(
+                sid, expected_revision=state.revision
+            )
+        except SessionNotFoundError:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+        except SessionConflictError:
+            return _err(
+                rid,
+                sid,
+                "stale_revision",
+                "The draft changed before consent could be recorded.",
+            )
+
+        pending = new_state.pending_confirmation
+        return _ok(rid, sid, "user.consent_result", {
+            "consent_confirmed": True,
+            "ready_for_review": pending is not None,
+            "confirmation_id": pending.confirmation_id if pending else None,
+            "revision": new_state.revision,
+            "draft_revision": new_state.draft_revision,
         })
 
     async def _handle_user_confirm(
@@ -630,12 +967,29 @@ class WorkflowRouter:
         result = await orch.submit(submission_authorization)
 
         if result.get("success"):
+            submission_id = result.get("submission_id")
+            portal_message = _safe_portal_message(result.get("portal_message"))
+            note = "Demonstration only. No official receipt or reference was generated."
+            receipt_record = (
+                receipt_store.create_demo_receipt(
+                    submission_id=str(submission_id),
+                    portal_message=portal_message,
+                    note=note,
+                    user_id=self._session_users.get(sid),
+                )
+                if isinstance(submission_id, str)
+                else None
+            )
             return _ok(rid, sid, "form.confirm_result", {
                 "outcome": "submitted",
                 "reference": None,
-                "portal_message": _safe_portal_message(result.get("portal_message")),
-                "submission_id": result.get("submission_id"),
-                "note": "Demonstration only. No official receipt or reference was generated.",
+                "portal_message": portal_message,
+                "submission_id": submission_id,
+                "receipt_available": receipt_record is not None,
+                "receipt_url": (
+                    f"/api/receipts/{submission_id}" if receipt_record is not None else None
+                ),
+                "note": note,
             })
         public_code = result.get("error_code")
         if not isinstance(public_code, str) or public_code not in {
@@ -675,23 +1029,1250 @@ class WorkflowRouter:
             return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
 
         url = data.get("url")
-        if not url:
+        demo_portal = get_demo_portal_config()
+        demo_policy = (
+            SecurityPolicy(allowed_origins=[demo_portal.origin])
+            if demo_portal.enabled and demo_portal.origin is not None
+            else None
+        )
+        targets_demo_portal = False
+        if demo_portal.enabled:
+            if not url and (
+                self._session_intents.get(sid) == "scholarship_application"
+                or data.get("target_portal") == "nssap"
+            ):
+                targets_demo_portal = True
+            elif isinstance(url, str) and demo_policy is not None and demo_policy.is_origin_allowed(url):
+                targets_demo_portal = True
+
+        if targets_demo_portal:
+            token = data.get("auth_token")
+            bound_user_id = self._session_users.get(sid)
+            if isinstance(token, str) and token.strip():
+                auth_user = profile_store.authenticate_token(token)
+                if auth_user is None:
+                    return _err(
+                        rid,
+                        sid,
+                        "unauthorized",
+                        "Valid auth_token is required to open the scholarship portal.",
+                    )
+                if bound_user_id is not None and bound_user_id != auth_user["user_id"]:
+                    return _err(rid, sid, "unauthorized", "Session user mismatch.")
+                self._session_users[sid] = auth_user["user_id"]
+            elif bound_user_id is None:
+                return _err(
+                    rid,
+                    sid,
+                    "unauthorized",
+                    "Valid auth_token is required to open the scholarship portal.",
+                )
+            url = demo_portal.url
+        elif not url:
             # Default to demo form in demo mode.
             url = _DEMO_FORM_URI.as_uri()
 
         orch = get_or_create_orchestrator(sid)
-        result = await orch.navigate(url)
+        result = await orch.navigate(url, advance_to_login=targets_demo_portal)
 
         if result.get("success"):
             state = await self._store.get_session(sid)
             title = _safe_portal_title(result.get("title"), state.application_draft if state else {})
+            if result.get("is_demo_portal"):
+                return _ok(rid, sid, "form.navigate_result", {
+                    "success": True,
+                    "title": title,
+                    "portal_state": result.get("portal_state"),
+                    "requires_login": bool(result.get("requires_login")),
+                    "portal_message": result.get("portal_message"),
+                    "section_title": result.get("section_title"),
+                    "fields": result.get("fields", []),
+                    "stop_after_navigate": True,
+                    "_note": note,
+                })
             return _ok(rid, sid, "form.navigate_result", {
                 "success": True, "title": title, "_note": note,
             })
         return _err(
             rid, sid,
             "navigation_error",
-            "The requested page could not be opened.",
+            result.get("error") or "The requested page could not be opened.",
+        )
+
+    async def _handle_portal_login(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Authenticate on the active NSSAP portal without storing credentials."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+
+        demo_portal = get_demo_portal_config()
+        if not demo_portal.enabled:
+            return _err(
+                rid,
+                sid,
+                "navigation_not_allowed",
+                "Demo portal is not enabled.",
+            )
+
+        token = data.get("auth_token")
+        bound_user_id = self._session_users.get(sid)
+        if isinstance(token, str) and token.strip():
+            auth_user = profile_store.authenticate_token(token)
+            if auth_user is None:
+                return _err(
+                    rid,
+                    sid,
+                    "unauthorized",
+                    "Valid auth_token is required for portal sign-in.",
+                )
+            if bound_user_id is not None and bound_user_id != auth_user["user_id"]:
+                return _err(rid, sid, "unauthorized", "Session user mismatch.")
+            self._session_users[sid] = auth_user["user_id"]
+        elif bound_user_id is None:
+            return _err(
+                rid,
+                sid,
+                "unauthorized",
+                "Valid auth_token is required for portal sign-in.",
+            )
+
+        username = data.get("username")
+        password = data.get("password")
+        if (
+            not isinstance(username, str)
+            or not username.strip()
+            or not isinstance(password, str)
+            or not password.strip()
+        ):
+            return _err(
+                rid,
+                sid,
+                "invalid_payload",
+                "Both username and password are required.",
+            )
+
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.portal_login(
+            username=username.strip(),
+            password=password,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result.get("error_code")),
+                str(result.get("error") or "Portal sign-in failed."),
+            )
+
+        fields = result.get("fields", [])
+        return _ok(
+            rid,
+            sid,
+            "portal.login_result",
+            {
+                "success": bool(result.get("success")),
+                "portal_state": result.get("portal_state"),
+                "requires_login": bool(result.get("requires_login")),
+                "portal_message": result.get("portal_message"),
+                "section_title": result.get("section_title"),
+                "fields": fields,
+                "progress": {
+                    "fields_discovered": len(fields),
+                    "mappings_accepted": 0,
+                    "fields_filled": 0,
+                    "documents_uploaded": 0,
+                },
+                "stop_after_init": True,
+            },
+        )
+
+    def _authorize_demo_portal_session(
+        self, sid: str, rid: str, data: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        token = data.get("auth_token")
+        bound_user_id = self._session_users.get(sid)
+        if isinstance(token, str) and token.strip():
+            auth_user = profile_store.authenticate_token(token)
+            if auth_user is None:
+                return _err(
+                    rid,
+                    sid,
+                    "unauthorized",
+                    "Valid auth_token is required for portal automation.",
+                )
+            if bound_user_id is not None and bound_user_id != auth_user["user_id"]:
+                return _err(rid, sid, "unauthorized", "Session user mismatch.")
+            self._session_users[sid] = auth_user["user_id"]
+            return None
+        if bound_user_id is None:
+            return _err(
+                rid,
+                sid,
+                "unauthorized",
+                "Valid auth_token is required for portal automation.",
+            )
+        return None
+
+    async def _handle_section_execute(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        auth_err = self._authorize_demo_portal_session(sid, rid, data)
+        if auth_err is not None:
+            return auth_err
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        merged_values: dict[str, Any] = {}
+        merged_values.update(state.application_draft)
+        merged_values.update(self._citizen_info.get(sid, {}))
+
+        raw_values = data.get("values")
+        if isinstance(raw_values, Mapping):
+            for k, v in raw_values.items():
+                key_str = str(k).strip()
+                if not key_str or is_sensitive_field_identifier(key_str):
+                    return _err(
+                        rid,
+                        sid,
+                        "invalid_draft",
+                        "Sensitive fields cannot be submitted through ordinary section execution.",
+                    )
+                if isinstance(v, str) and contains_restricted_secret(v):
+                    return _err(
+                        rid,
+                        sid,
+                        "invalid_draft",
+                        "Sensitive credentials cannot be submitted through ordinary section execution.",
+                    )
+                merged_values[key_str] = v
+                self._citizen_info.setdefault(sid, {})[key_str] = v
+
+        advance = bool(data.get("advance", True))
+        auto_continue = bool(data.get("auto_continue", False))
+        orch = get_or_create_orchestrator(sid)
+        user_id = self._session_users.get(sid)
+
+        result: dict[str, Any] = {}
+        max_sections = 7 if auto_continue else 1
+        for _ in range(max_sections):
+            cur_section = (
+                result.get("section_title")
+                or (orch._dom_fields[0].get("section_context") if orch._dom_fields else None)
+                or "Section A: Personal Information"
+            )
+            cand_res = build_section_candidate_values(
+                user_id=user_id,
+                session_values=merged_values,
+                section_title=str(cur_section),
+            )
+            step_advance = False if cand_res.conflicts else advance
+            result = await orch.execute_section_step(
+                values=cand_res.resolved_values, advance=step_advance
+            )
+            if result.get("error_code"):
+                return _err(
+                    rid,
+                    sid,
+                    str(result["error_code"]),
+                    str(result.get("error") or "Section execution failed."),
+                )
+            if cand_res.conflicts:
+                conflict = cand_res.conflicts[0]
+                candidates = conflict.get("candidates") or []
+                quick_replies = list(
+                    dict.fromkeys(
+                        str(c.get("value")).strip()
+                        for c in candidates
+                        if isinstance(c, dict) and str(c.get("value") or "").strip()
+                    )
+                )
+                c_field = str(conflict["field"])
+                pending_q = {
+                    "question_id": f"q_conflict_{c_field}",
+                    "section_title": result.get("section_title") or cur_section,
+                    "field_key": c_field,
+                    "label": str(conflict.get("label") or c_field),
+                    "type": "date" if "birth" in c_field.lower() or "dob" in c_field.lower() else "text",
+                    "quick_replies": quick_replies,
+                    "conflict": conflict,
+                }
+                orch._pending_question = pending_q
+                orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
+                return self._format_section_result(
+                    rid,
+                    sid,
+                    {
+                        **result,
+                        "success": True,
+                        "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                        "portal_message": conflict["message"],
+                        "pending_question": pending_q,
+                        "conflicts": cand_res.conflicts,
+                        "missing_fields": [c_field],
+                        "advanced": False,
+                    },
+                )
+            if not auto_continue or result.get("workflow_state") != "SECTION_ADVANCED":
+                break
+        return self._format_section_result(rid, sid, result)
+
+    async def _handle_workflow_control(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        raw_action = str(data.get("action") or "").strip()
+        raw_text = str(data.get("text") or "").strip()
+        if not raw_action and raw_text:
+            parsed = parse_workflow_command(raw_text)
+            if parsed:
+                raw_action = str(parsed["action"])
+        if not raw_action:
+            return _err(rid, sid, "invalid_payload", "action is required.")
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        orch = get_or_create_orchestrator(sid)
+        confirmed = bool(data.get("confirm", False))
+
+        if raw_action in {"restart_application", "cancel_application"} and not confirmed:
+            prompt = (
+                "Are you sure you want to restart the current scholarship application? "
+                "Your uploaded documents, saved profile, and receipts will stay safe."
+                if raw_action == "restart_application"
+                else "Are you sure you want to cancel this application? "
+                "Your uploaded documents, saved profile, and receipts will stay safe."
+            )
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "confirmation_required": True,
+                    "portal_message": prompt,
+                },
+            )
+
+        if raw_action in {"restart_application", "new_conversation", "cancel_application"}:
+            self._citizen_info.pop(sid, None)
+            orch._pending_question = None
+            orch._completed_sections.clear()
+            orch._dom_fields = []
+            orch._dom_revision = 0
+            orch._section_state = (
+                "CANCELLED" if raw_action == "cancel_application" else "IDLE"
+            )
+            try:
+                if state.application_draft:
+                    patch = {k: None for k in state.application_draft}
+                    await self._store.update_session(
+                        sid,
+                        SessionUpdate(application_draft_patch=patch),
+                        expected_revision=state.revision,
+                    )
+            except Exception:
+                pass
+            msg_map = {
+                "restart_application": "Application restarted. Your uploaded documents and saved profile are still ready whenever you want to begin.",
+                "new_conversation": "Started a fresh conversation. Your uploaded documents, saved profile, and receipts are preserved.",
+                "cancel_application": "Application cancelled. Your uploaded documents, saved profile, and receipts are still safe.",
+            }
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "confirmation_required": False,
+                    "workflow_state": orch._section_state,
+                    "portal_message": msg_map[raw_action],
+                    "preserved": ["documents", "profile", "authentication", "receipts"],
+                },
+            )
+
+        if raw_action == "pause_workflow":
+            orch._section_state = "PAUSED"
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "workflow_state": "PAUSED",
+                    "pending_question": orch._pending_question,
+                    "portal_message": "Workflow paused. Tap Resume or say 'resume' whenever you're ready to continue.",
+                },
+            )
+
+        if raw_action == "resume_workflow":
+            if orch._pending_question:
+                orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
+                msg = str(
+                    orch._pending_question.get("label")
+                    or "Continuing where we left off."
+                )
+                return _ok(
+                    rid,
+                    sid,
+                    "workflow.control_result",
+                    {
+                        "success": True,
+                        "action": raw_action,
+                        "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                        "pending_question": orch._pending_question,
+                        "portal_message": f"Resuming your application. Please provide {msg}.",
+                    },
+                )
+            orch._section_state = "IDLE"
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "workflow_state": "IDLE",
+                    "portal_message": "Resumed. You can continue your scholarship application.",
+                },
+            )
+
+        if raw_action in {"refresh_status", "summarize_missing"}:
+            completed = list(orch._completed_sections)
+            pending_q = orch._pending_question
+            missing = [pending_q["field_key"]] if isinstance(pending_q, dict) and pending_q.get("field_key") else []
+            summary_parts = []
+            if completed:
+                summary_parts.append(f"Completed sections: {', '.join(completed)}.")
+            if missing:
+                summary_parts.append(f"Waiting on: {', '.join(missing)}.")
+            if not summary_parts:
+                summary_parts.append(f"Current workflow state: {orch._section_state or 'IDLE'}.")
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "workflow_state": orch._section_state,
+                    "completed_sections": completed,
+                    "missing_fields": missing,
+                    "pending_question": pending_q,
+                    "portal_message": " ".join(summary_parts),
+                },
+            )
+
+        if raw_action == "use_uploaded_docs":
+            user_id = self._session_users.get(sid)
+            if not user_id:
+                return _err(rid, sid, "unauthorized", "Please sign in to load your uploaded documents.")
+            ctx = profile_store.get_profile_for_scheme(user_id=user_id)
+            docs = ctx.get("documents", [])
+            fields = ctx.get("fields", {})
+            return _ok(
+                rid,
+                sid,
+                "workflow.control_result",
+                {
+                    "success": True,
+                    "action": raw_action,
+                    "documents_count": len(docs),
+                    "fields_count": len(fields),
+                    "portal_message": f"Loaded {len(docs)} uploaded documents with {len(fields)} profile fields ready for autofill.",
+                },
+            )
+
+        return _err(rid, sid, "invalid_payload", f"Unsupported workflow control action: {raw_action}")
+
+    async def _handle_section_answer(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        auth_err = self._authorize_demo_portal_session(sid, rid, data)
+        if auth_err is not None:
+            return auth_err
+
+        question_id = data.get("question_id")
+        if not isinstance(question_id, str) or not question_id.strip():
+            return _err(rid, sid, "invalid_payload", "question_id is required.")
+        if "value" not in data:
+            return _err(rid, sid, "invalid_payload", "value is required.")
+        value = data["value"]
+        if isinstance(value, str) and contains_restricted_secret(value):
+            return _err(
+                rid,
+                sid,
+                "invalid_draft",
+                "Sensitive credentials cannot be submitted through section answers.",
+            )
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        merged_values: dict[str, Any] = {}
+        merged_values.update(state.application_draft)
+        merged_values.update(self._citizen_info.get(sid, {}))
+
+        orch = get_or_create_orchestrator(sid)
+        pending = orch._pending_question
+        fkey = (
+            str(pending.get("field_key") or "")
+            if pending and pending.get("question_id") == question_id.strip()
+            else None
+        )
+        has_dropdown_options = bool(
+            pending
+            and pending.get("question_id") == question_id.strip()
+            and pending.get("raw_options")
+        )
+        extracted_answer = value
+        if isinstance(value, str):
+            nl = extract_conversational_fields(value, pending_field=fkey)
+            if nl.get("sensitive"):
+                return _err(
+                    rid,
+                    sid,
+                    "invalid_draft",
+                    "Sensitive credentials cannot be submitted through section answers.",
+                )
+            nl_fields = nl.get("fields") or {}
+            if has_dropdown_options:
+                # Preserve the user's raw utterance for context-aware dropdown resolution
+                # (handles multilingual aliases, ordinals, and negations like "not male").
+                extracted_answer = value.strip()
+            elif nl_fields:
+                for nk, nv in nl_fields.items():
+                    self._citizen_info.setdefault(sid, {})[nk] = nv
+                    merged_values[nk] = nv
+                if fkey and fkey in nl_fields:
+                    extracted_answer = nl_fields[fkey]
+                elif len(nl_fields) == 1:
+                    extracted_answer = next(iter(nl_fields.values()))
+
+        if fkey:
+            if (
+                isinstance(extracted_answer, str)
+                and fkey.lower() in {"dateofbirth", "dob", "date_of_birth"}
+            ):
+                norm_dob = _normalize_canonical_date(extracted_answer)
+                if norm_dob:
+                    extracted_answer = norm_dob
+            merged_values[fkey] = extracted_answer
+            if not has_dropdown_options:
+                self._citizen_info.setdefault(sid, {})[fkey] = extracted_answer
+
+        advance = bool(data.get("advance", True))
+        auto_continue = bool(data.get("auto_continue", False))
+        result = await orch.resume_pending_question(
+            question_id=question_id.strip(),
+            value=extracted_answer,
+            all_values=merged_values,
+            advance=advance,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not resume section."),
+            )
+        if auto_continue and result.get("workflow_state") == "SECTION_ADVANCED":
+            user_id = self._session_users.get(sid)
+            for _ in range(6):
+                cur_section = str(result.get("section_title") or "")
+                cand_res = build_section_candidate_values(
+                    user_id=user_id,
+                    session_values=merged_values,
+                    section_title=cur_section,
+                )
+                result = await orch.execute_section_step(
+                    values=cand_res.resolved_values, advance=advance
+                )
+                if result.get("error_code") or result.get("workflow_state") != "SECTION_ADVANCED":
+                    break
+        return self._format_section_result(rid, sid, result)
+
+    @staticmethod
+    def _format_section_result(
+        rid: str, sid: str, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        fields = result.get("fields", [])
+        filled = result.get("filled_fields", [])
+        missing = result.get("missing_fields", [])
+        pending_q = result.get("pending_question")
+        if isinstance(pending_q, dict) and "raw_options" in pending_q:
+            pending_q = {k: v for k, v in pending_q.items() if k != "raw_options"}
+        return _ok(
+            rid,
+            sid,
+            "section.execute_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "section_index": result.get("section_index"),
+                "previous_section": result.get("previous_section"),
+                "portal_message": result.get("portal_message"),
+                "portal_account_notice": result.get("portal_account_notice"),
+                "pending_question": pending_q,
+                "conflicts": result.get("conflicts", []),
+                "fields": fields,
+                "filled_fields": filled,
+                "missing_fields": missing,
+                "validation_errors": result.get("validation_errors", []),
+                "advanced": bool(result.get("advanced")),
+                "completed_sections": result.get("completed_sections", []),
+                "progress": {
+                    "fields_discovered": len(fields),
+                    "mappings_accepted": len(filled),
+                    "fields_filled": len(filled),
+                    "documents_uploaded": 0,
+                    "missing_fields": missing,
+                },
+            },
+        )
+
+    async def _handle_profile_preload(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Bind an authenticated user's verified profile into the active session draft."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        token = data.get("auth_token")
+        user = profile_store.authenticate_token(token if isinstance(token, str) else None)
+        if user is None:
+            return _err(rid, sid, "unauthorized", "Valid auth_token is required.")
+
+        scheme = str(data.get("scheme") or "ssp")
+        self._session_users[sid] = user["user_id"]
+        profile_summary = profile_store.get_profile_for_scheme(
+            user_id=user["user_id"], scheme=scheme
+        )
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        verified_fields = profile_summary.get("fields", {})
+        patch: dict[str, str] = {}
+        unverified_keys: list[str] = []
+        for key, meta in verified_fields.items():
+            if isinstance(meta, dict) and meta.get("verified") is False:
+                unverified_keys.append(str(key))
+                continue
+            raw_val = meta.get("value") if isinstance(meta, dict) else meta
+            if not isinstance(key, str) or not isinstance(raw_val, str) or not raw_val.strip():
+                continue
+            target_key = "name" if key == "full_name" else key
+            clean_val = _to_iso_date_str(raw_val) if target_key == "dob" else raw_val.strip()
+            if target_key not in state.application_draft:
+                patch[target_key] = clean_val
+
+        if patch:
+            state = await self._store.update_session(
+                sid,
+                updates=SessionUpdate(application_draft_patch=patch),
+                expected_revision=state.revision,
+            )
+
+        requirements = evaluate_requirements(
+            scheme=scheme,
+            profile_summary=profile_summary,
+        )
+
+        return _ok(rid, sid, "profile.preload_result", {
+            "preloaded_fields": sorted(patch.keys()),
+            "unverified_fields": sorted(unverified_keys),
+            "verified_field_keys": sorted(verified_fields.keys()),
+            "conflicts": profile_summary.get("conflicts", []),
+            "documents": profile_summary.get("documents", []),
+            "requirements": requirements,
+            "revision": state.revision,
+            "draft_revision": state.draft_revision,
+        })
+
+    async def _handle_application_status_check(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Return current application/receipt status or manual portal tracking guidance."""
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        submission_id = data.get("submission_id") if isinstance(data, dict) else None
+        receipt = (
+            receipt_store.get_receipt(submission_id)
+            if isinstance(submission_id, str) and submission_id.strip()
+            else None
+        )
+        if receipt is not None:
+            return _ok(rid, sid, "application.status_result", {
+                "status": "submitted_demo",
+                "submission_id": receipt.submission_id,
+                "receipt_available": True,
+                "message": (
+                    "Your controlled demonstration submission was recorded. "
+                    "Official government portal tracking requires manual login on the official portal."
+                ),
+            })
+
+        return _ok(rid, sid, "application.status_result", {
+            "status": state.status.value,
+            "draft_revision": state.draft_revision,
+            "receipt_available": False,
+            "message": (
+                "Current application is in progress. "
+                "Official government portal status tracking is not automated without portal authorization."
+            ),
+        })
+
+    async def _handle_form_upload_document(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Attach an authenticated user's vault document to the active portal form."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+
+        user_id = self._session_users.get(sid)
+        token = data.get("auth_token")
+        if not user_id and isinstance(token, str):
+            user = profile_store.authenticate_token(token)
+            if user:
+                user_id = user["user_id"]
+                self._session_users[sid] = user_id
+
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required for document upload.")
+
+        document_id = data.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            docs = profile_store.list_documents(user_id)
+            if not docs:
+                return _err(rid, sid, "document_not_found", "No uploaded documents found for user.")
+            document_id = docs[0]["document_id"]
+
+        file_path = profile_store.get_document_file_path(
+            user_id=user_id,
+            document_id=document_id,
+        )
+        if file_path is None:
+            return _err(rid, sid, "document_not_found", "Document not found for current user.")
+
+        orch = get_or_create_orchestrator(sid)
+        selector = data.get("selector") if isinstance(data.get("selector"), str) else None
+        result = await orch.upload_document_file(str(file_path), selector=selector)
+        if not result.get("success"):
+            return _err(
+                rid,
+                sid,
+                str(result.get("error_code") or "upload_error"),
+                str(result.get("error") or "Could not attach document to the portal form."),
+            )
+
+        uploaded = self._session_uploaded_docs.setdefault(sid, [])
+        if document_id not in uploaded:
+            uploaded.append(document_id)
+
+        return _ok(rid, sid, "form.upload_document_result", {
+            "success": True,
+            "document_id": document_id,
+            "filename": result.get("filename"),
+            "acknowledged": bool(result.get("acknowledged")),
+            "documents_uploaded": len(uploaded),
+        })
+
+    async def _handle_documents_execute(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Match and attach user-owned vault documents to live portal document slots."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+
+        user_id = self._session_users.get(sid)
+        token = data.get("auth_token")
+        if not user_id and isinstance(token, str):
+            user = profile_store.authenticate_token(token)
+            if user:
+                user_id = user["user_id"]
+                self._session_users[sid] = user_id
+
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required for document upload.")
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        merged_values: dict[str, Any] = {}
+        merged_values.update(state.application_draft)
+        merged_values.update(self._citizen_info.get(sid, {}))
+
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.execute_document_uploads(
+            user_id=user_id,
+            session_values=merged_values,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Document upload workflow failed."),
+            )
+
+        uploaded = self._session_uploaded_docs.setdefault(sid, [])
+        for item in result.get("matched_uploads") or []:
+            doc_id = item.get("document_id")
+            if isinstance(doc_id, str) and doc_id not in uploaded:
+                uploaded.append(doc_id)
+
+        return _ok(
+            rid,
+            sid,
+            "documents.execute_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "portal_message": result.get("portal_message"),
+                "matched_uploads": result.get("matched_uploads", []),
+                "missing_documents": result.get("missing_documents", []),
+                "ambiguous_documents": result.get("ambiguous_documents", []),
+                "pending_document": result.get("pending_document"),
+                "documents_uploaded": len(uploaded),
+            },
+        )
+
+    def _resolve_authenticated_user(self, sid: str, data: Mapping[str, Any]) -> str | None:
+        user_id = self._session_users.get(sid)
+        if user_id:
+            return user_id
+        token = data.get("auth_token")
+        if isinstance(token, str) and token.strip():
+            user = profile_store.authenticate_token(token)
+            if user:
+                self._session_users[sid] = user["user_id"]
+                return user["user_id"]
+        return None
+
+    async def _handle_bank_submit(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Restricted Section H banking handler with transport security enforcement."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+
+        user_id = self._resolve_authenticated_user(sid, data)
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required for banking.")
+
+        encrypted = bool(self._session_transport_encrypted.get(sid, False))
+        synthetic_demo = (
+            bool(data.get("is_synthetic_demo"))
+            and is_synthetic_demo_banking_allowed()
+            and is_approved_synthetic_banking_fixture(data)
+        )
+        if not encrypted and not synthetic_demo:
+            return _ok(
+                rid,
+                sid,
+                "bank.submit_result",
+                {
+                    "success": False,
+                    "workflow_state": "WAIT_FOR_BANK_DETAILS",
+                    "requires_manual_browser": True,
+                    "portal_message": (
+                        "Encrypted transport (wss://) is unavailable on this local connection. "
+                        "Please enter your bank details directly in the NSSAP browser window, "
+                        "then tap 'I Entered Bank Details' in ActionVani."
+                    ),
+                },
+            )
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        merged_values: dict[str, Any] = {}
+        merged_values.update(state.application_draft)
+        merged_values.update(self._citizen_info.get(sid, {}))
+
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.execute_restricted_banking(
+            user_id=user_id,
+            bank_values=data,
+            session_values=merged_values,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Banking step failed."),
+            )
+
+        uploaded = self._session_uploaded_docs.setdefault(sid, [])
+        for item in result.get("matched_uploads") or []:
+            doc_id = item.get("document_id")
+            if isinstance(doc_id, str) and doc_id not in uploaded:
+                uploaded.append(doc_id)
+
+        return _ok(
+            rid,
+            sid,
+            "bank.submit_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "portal_message": result.get("portal_message"),
+                "masked_account": result.get("masked_account"),
+                "validation_errors": result.get("validation_errors", []),
+                "matched_uploads": result.get("matched_uploads", []),
+                "missing_documents": result.get("missing_documents", []),
+                "ambiguous_documents": result.get("ambiguous_documents", []),
+                "pending_document": result.get("pending_document"),
+                "documents_uploaded": len(uploaded),
+            },
+        )
+
+    async def _handle_bank_manual_check(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Monitor manual browser completion of Section H and auto-resume Section I."""
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+
+        user_id = self._resolve_authenticated_user(sid, data)
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        merged_values: dict[str, Any] = {}
+        merged_values.update(state.application_draft)
+        merged_values.update(self._citizen_info.get(sid, {}))
+
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.monitor_section_h_completion(
+            user_id=user_id,
+            session_values=merged_values,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not check Section H status."),
+            )
+
+        uploaded = self._session_uploaded_docs.setdefault(sid, [])
+        for item in result.get("matched_uploads") or []:
+            doc_id = item.get("document_id")
+            if isinstance(doc_id, str) and doc_id not in uploaded:
+                uploaded.append(doc_id)
+
+        return _ok(
+            rid,
+            sid,
+            "bank.submit_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "portal_message": result.get("portal_message"),
+                "validation_errors": result.get("validation_errors", []),
+                "matched_uploads": result.get("matched_uploads", []),
+                "missing_documents": result.get("missing_documents", []),
+                "ambiguous_documents": result.get("ambiguous_documents", []),
+                "pending_document": result.get("pending_document"),
+                "documents_uploaded": len(uploaded),
+            },
+        )
+
+    async def _handle_preview_fetch(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.extract_application_preview()
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not open application preview."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "preview.result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "preview_blocks": result.get("preview_blocks", []),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_preview_confirm_review(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        confirmed = data.get("confirmed") is True
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.confirm_application_review(confirmed=confirmed)
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not confirm application review."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "preview.confirm_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_captcha_verify(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        answer = str(data.get("challenge_answer") or "").strip()
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.submit_manual_captcha_verification(challenge_answer=answer)
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not verify CAPTCHA."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "captcha.verify_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "captcha_verified": bool(result.get("captcha_verified")),
+                "declaration_text": result.get("declaration_text"),
+                "declaration_accepted": bool(result.get("declaration_accepted")),
+                "final_submission_disabled": bool(result.get("final_submission_disabled", True)),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_declaration_fetch(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.extract_final_declaration()
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not load final declaration."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "declaration.result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "declaration_text": result.get("declaration_text"),
+                "declaration_accepted": bool(result.get("declaration_accepted")),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_declaration_accept(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        accepted = data.get("accepted") is True
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.accept_final_declaration(accepted=accepted)
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not process final declaration."),
+            )
+
+        confirmation_id: str | None = None
+        if accepted and result.get("declaration_accepted"):
+            state = await self._store.get_session(sid)
+            if state is None:
+                return _err(rid, sid, "session_not_found", "Session not found or expired.")
+            if state.status == SessionStatus.AWAITING_CONFIRMATION and state.pending_confirmation:
+                confirmation_id = state.pending_confirmation.confirmation_id
+            else:
+                conf_state = await self._store.create_pending_confirmation(
+                    sid, expected_revision=state.revision
+                )
+                confirmation_id = (
+                    conf_state.pending_confirmation.confirmation_id
+                    if conf_state.pending_confirmation
+                    else None
+                )
+
+        return _ok(
+            rid,
+            sid,
+            "declaration.accept_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "declaration_accepted": bool(result.get("declaration_accepted")),
+                "confirmation_id": confirmation_id,
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_submission_execute(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        user_id = self._resolve_authenticated_user(sid, data)
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        if data.get("confirmed") is not True:
+            return _err(rid, sid, "submission_cancelled", "Explicit final submission consent is required.")
+        confirmation_id = str(data.get("confirmation_id") or "").strip()
+        if not confirmation_id:
+            return _err(rid, sid, "invalid_confirmation", "A valid confirmation_id is required.")
+
+        state = await self._store.get_session(sid)
+        if state is None:
+            return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        try:
+            _state, auth = await self._store.consume_pending_confirmation_for_submission(
+                sid,
+                confirmation_id=confirmation_id,
+                expected_draft_revision=data.get("draft_revision")
+                if isinstance(data.get("draft_revision"), int)
+                else state.draft_revision,
+            )
+        except (SessionNotFoundError, SessionConflictError) as exc:
+            return _err(rid, sid, "submission_not_authorized", str(exc))
+
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.execute_nssap_demo_submission(
+            user_id=user_id,
+            authorization=auth,
+            draft_revision=_state.draft_revision,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Submission failed."),
+            )
+
+        if result.get("workflow_state") == "SUBMISSION_SUCCESS":
+            try:
+                await self._store.update_session(
+                    sid,
+                    expected_revision=_state.revision,
+                    workflow_step="submitted",
+                    status=SessionStatus.COMPLETED,
+                )
+            except Exception:
+                pass
+
+        return _ok(
+            rid,
+            sid,
+            "submission.result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "reference_number": result.get("reference_number"),
+                "portal_status": result.get("portal_status"),
+                "receipt_id": result.get("receipt_id"),
+                "acknowledgement_available": bool(result.get("acknowledgement_available")),
+                "filename": result.get("filename"),
+                "checksum_sha256": result.get("checksum_sha256"),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_receipt_retry_download(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        user_id = self._resolve_authenticated_user(sid, data)
+        if not user_id:
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.retry_nssap_acknowledgement_download(user_id=user_id)
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not download acknowledgement."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "receipt.download_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "reference_number": result.get("reference_number"),
+                "receipt_id": result.get("receipt_id"),
+                "filename": result.get("filename"),
+                "checksum_sha256": result.get("checksum_sha256"),
+                "acknowledgement_available": bool(result.get("acknowledgement_available")),
+                "portal_message": result.get("portal_message"),
+            },
         )
 
     async def _handle_form_extract(
@@ -709,6 +2290,12 @@ class WorkflowRouter:
                 "success": True,
                 "field_count": len(public_fields),
                 "fields": public_fields,
+                "progress": {
+                    "fields_discovered": len(public_fields),
+                    "mappings_accepted": 0,
+                    "fields_filled": 0,
+                    "documents_uploaded": len(self._session_uploaded_docs.get(sid, [])),
+                },
                 "_note": note,
             })
         return _err(
@@ -732,10 +2319,71 @@ class WorkflowRouter:
         state = await self._store.get_session(sid)
         if state is None:
             return _err(rid, sid, "session_not_found", "Session not found or expired.")
+
+        # Bind authenticated user if auth_token was supplied on form.fill.
+        if isinstance(data, dict) and isinstance(data.get("auth_token"), str) and not self._session_users.get(sid):
+            auth_user = profile_store.authenticate_token(data["auth_token"])
+            if auth_user is not None:
+                self._session_users[sid] = auth_user["user_id"]
+
+        user_id = self._session_users.get(sid)
+        unverified_profile_keys: list[str] = []
+        if user_id:
+            profile_summary = profile_store.get_profile_for_scheme(
+                user_id=user_id,
+                scheme=str(data.get("scheme") or "ssp") if isinstance(data, dict) else "ssp",
+            )
+            profile_patch: dict[str, str] = {}
+            for key, meta in (profile_summary.get("fields") or {}).items():
+                if isinstance(meta, dict) and meta.get("verified") is False:
+                    unverified_profile_keys.append(str(key))
+                    continue
+                raw_val = meta.get("value") if isinstance(meta, dict) else meta
+                if not isinstance(key, str) or not isinstance(raw_val, str) or not raw_val.strip():
+                    continue
+                target_key = "name" if key == "full_name" else key
+                clean_val = _to_iso_date_str(raw_val) if target_key == "dob" else raw_val.strip()
+                if target_key not in state.application_draft:
+                    profile_patch[target_key] = clean_val
+            if profile_patch:
+                state = await self._store.update_session(
+                    sid,
+                    updates=SessionUpdate(application_draft_patch=profile_patch),
+                    expected_revision=state.revision,
+                )
+
         citizen_info = dict(state.application_draft)
         self._citizen_info[sid] = citizen_info
 
         if not citizen_info:
+            if unverified_profile_keys:
+                orch = get_or_create_orchestrator(sid)
+                return _ok(rid, sid, "form.fill_result", {
+                    "ai_status": "partial",
+                    "ai_issues": [],
+                    "fill_success": False,
+                    "fill_results": [],
+                    "validation_ok": False,
+                    "validation_summary": {"native_valid": False, "required_valid": False},
+                    "missing_fields": ["name", "dob", "gender"],
+                    "manual_review_fields": sorted(unverified_profile_keys),
+                    "pending_field": "name",
+                    "next_question": (
+                        "I found extracted fields in your uploaded documents "
+                        f"({', '.join(sorted(unverified_profile_keys))}) that still need verification. "
+                        "Please approve them in Documents, or tell me your full name."
+                    ),
+                    "ready_for_review": False,
+                    "progress": {
+                        "fields_discovered": len(getattr(orch, "_dom_fields", []) or []),
+                        "mappings_accepted": 0,
+                        "fields_filled": 0,
+                        "documents_uploaded": len(self._session_uploaded_docs.get(sid, [])),
+                        "missing_fields": ["name", "dob", "gender"],
+                        "field_statuses": [],
+                    },
+                    "_note": note,
+                })
             return _err(
                 rid, sid, "missing_citizen_info",
                 "Submit citizen information via user.text.submit before filling."
@@ -762,6 +2410,42 @@ class WorkflowRouter:
         fill_result = await orch.fill(draft_revision=state.draft_revision)
         fill_success = bool(fill_result.get("success", False))
 
+        # 3b. If an authenticated user has uploaded relevant, non-failed documents,
+        # attach them to any <input type="file"> on the portal form.
+        if user_id:
+            docs = profile_store.list_documents(user_id)
+            relevant_categories = {"academic", "income", "caste", "identity", "bank", "general"}
+            relevant_types = {
+                "marks_card", "income_certificate", "caste_certificate",
+                "aadhaar", "bank_passbook", "ration_card",
+            }
+            doc_pairs: list[tuple[str, str]] = []
+            for d in docs:
+                if d.get("ocr_status") == "failed":
+                    continue
+                if (
+                    d.get("category") not in relevant_categories
+                    and d.get("document_type") not in relevant_types
+                ):
+                    continue
+                doc_id = d["document_id"]
+                doc_path = profile_store.get_document_file_path(
+                    user_id=user_id,
+                    document_id=doc_id,
+                )
+                if doc_path is not None:
+                    doc_pairs.append((doc_id, str(doc_path)))
+            if doc_pairs:
+                upload_res = await orch.upload_document_file(
+                    [p for _, p in doc_pairs]
+                )
+                if upload_res.get("success"):
+                    uploaded = self._session_uploaded_docs.setdefault(sid, [])
+                    attached_cnt = int(upload_res.get("uploaded_count") or 1)
+                    for doc_id, _ in doc_pairs[:attached_cnt]:
+                        if doc_id not in uploaded:
+                            uploaded.append(doc_id)
+
         # 4. Validate the filled form.
         validate_result = await orch.validate(draft_revision=state.draft_revision)
         validate_ok = bool(validate_result.get("valid", False))
@@ -780,18 +2464,46 @@ class WorkflowRouter:
             )
             ready_for_review = bool(snapshot_result.get("success"))
 
-        # 6. Create a pending confirmation token (backend-initiated).
+        # 6. Build actionable missing-field / next-question metadata for Flutter.
+        missing_fields, manual_review_fields, pending_field, next_question = (
+            _build_missing_field_prompt(
+                citizen_info=citizen_info,
+                fill_results=fill_result.get("results", []),
+                ready_for_review=ready_for_review,
+            )
+        )
+
+        # 7. Create a pending confirmation token (backend-initiated).
+        public_fills = _public_fill_results(fill_result.get("results", []))
+        filled_count = sum(1 for item in public_fills if item.get("status") == "filled")
+        mapped_count = len(ai_result.get("values", {}) or {})
+        docs_uploaded_count = len(self._session_uploaded_docs.get(sid, []))
         summary: dict[str, Any] = {
             "ai_status": ai_status,
             "ai_issues": _public_ai_issues(ai_result.get("issues", [])),
             "fill_success": fill_success,
-            "fill_results": _public_fill_results(fill_result.get("results", [])),
+            "fill_results": public_fills,
             "validation_ok": validate_ok,
             "validation_summary": {
                 "native_valid": validate_result.get("native_valid"),
                 "required_valid": validate_result.get("required_valid"),
             },
+            "missing_fields": missing_fields,
+            "manual_review_fields": manual_review_fields,
+            "pending_field": pending_field,
+            "next_question": next_question,
             "ready_for_review": ready_for_review,
+            "progress": {
+                "fields_discovered": max(
+                    len(getattr(orch, "_dom_fields", []) or []),
+                    len(public_fills),
+                ),
+                "mappings_accepted": len(ai_result.get("values", {}) or {}),
+                "fields_filled": filled_count,
+                "documents_uploaded": docs_uploaded_count,
+                "missing_fields": missing_fields,
+                "field_statuses": public_fills,
+            },
             "_note": note,
             "_ai_note": "The V1 mapping request contains opaque references only.",
         }

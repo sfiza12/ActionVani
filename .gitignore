@@ -145,3 +145,18 @@ Desktop.ini
 ms-playwright/
 playwright-browsers/
 backend/.venv-test/
+
+# ==========================================
+# LOCAL DATABASES, RECEIPTS, DOCUMENTS & APKS
+# ==========================================
+
+*.db
+*.sqlite
+*.sqlite3
+*.apk
+*.aab
+portal_receipts/
+uploaded_documents/
+backend/portal_receipts/
+backend/uploaded_documents/
+sample documents/

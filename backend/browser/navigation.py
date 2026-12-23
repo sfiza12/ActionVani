@@ -269,11 +269,12 @@ class NavigationManager:
             route.abort("accessdenied")
             return
 
-        if not state.policy.is_domain_allowed(req_parsed.hostname):
-            state.blocked_reason = (
-                f"Navigation blocked: Destination domain '{req_parsed.hostname}' is not in allowlist."
-            )
-            logger.warning("Blocked request before sending to an unapproved domain.")
+        if not state.policy.is_url_allowed(req_url):
+            if route.request.is_navigation_request():
+                state.blocked_reason = (
+                    "Navigation blocked: Destination origin is not in allowlist."
+                )
+            logger.warning("Blocked request before sending to an unapproved destination.")
             route.abort("accessdenied")
             return
 
@@ -295,9 +296,9 @@ class NavigationManager:
                 target_scheme = (target_parsed.scheme or "").lower()
 
                 if target_scheme in ("http", "https"):
-                    if not state.policy.is_domain_allowed(target_parsed.hostname):
+                    if not state.policy.is_url_allowed(target_url):
                         state.blocked_reason = (
-                            "Redirect blocked: Destination domain is not in allowlist."
+                            "Redirect blocked: Destination origin is not in allowlist."
                         )
                         logger.warning(
                             "Aborted a redirect before contacting an unapproved destination."
@@ -409,9 +410,9 @@ class NavigationManager:
         parsed_final = urlparse(final_url)
 
         if parsed_final.scheme not in ("file", "about"):
-            if not self.security_policy.is_domain_allowed(parsed_final.hostname):
+            if not self.security_policy.is_url_allowed(final_url):
                 logger.error(
-                    "Security violation: page landed on an unapproved domain. Resetting page."
+                    "Security violation: page landed on an unapproved origin. Resetting page."
                 )
                 self._safe_reset_page(page)
                 return NavigationResult(

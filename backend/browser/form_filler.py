@@ -1,8 +1,12 @@
 """Fill supported form fields without submitting the surrounding form."""
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from playwright.sync_api import Page
+
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_TEL_RE = re.compile(r"^[+\d][\d\s\-()]{5,19}$")
 
 
 def _normalise_key(value: Any) -> str:
@@ -26,6 +30,19 @@ def _find_field_index(
         if len(matches) > 1:
             return None, "ambiguous_field"
     return None, "missing_field"
+
+
+_RESTRICTED_BANK_FIELDS = frozenset({
+    "bankaccountholdername",
+    "bankname",
+    "branchname",
+    "bankifsccode",
+    "bankaccountnumber",
+    "bankconfirmaccountnumber",
+    "bankaccounttype",
+    "bankbranchaddress",
+    "bankpassbookinlineupload",
+})
 
 
 class FormFiller:
@@ -63,6 +80,15 @@ class FormFiller:
                 continue
 
             assert index is not None
+            field_id_norm = str(fields[index].get("id") or fields[index].get("name") or "").strip().lower()
+            if field_id_norm in _RESTRICTED_BANK_FIELDS or str(key).strip().lower() in _RESTRICTED_BANK_FIELDS:
+                results.append({
+                    "field": str(key),
+                    "status": "restricted_banking_field",
+                    "verified": False,
+                    "message": "Banking fields can only be filled via the restricted Section H pathway.",
+                })
+                continue
             if index in assigned:
                 previous_key, previous_value = assigned[index]
                 if previous_value != value:
@@ -91,6 +117,10 @@ class FormFiller:
             if field.get("read_only"):
                 results.append({**base, "status": "read_only", "verified": False,
                                 "message": "Read-only fields cannot be filled."})
+                continue
+            if field.get("visible") is False:
+                results.append({**base, "status": "hidden", "verified": False,
+                                "message": "Hidden fields cannot be filled."})
                 continue
 
             field_type = str(field.get("type", "")).lower()
@@ -133,10 +163,45 @@ class FormFiller:
                         continue
                     locator.check()
                     verified = locator.is_checked()
-                elif field_type in {"text", "date"} or tag == "textarea":
-                    text_value = str(value)
+                elif field_type in {"text", "date", "number", "email", "tel"} or tag == "textarea":
+                    text_value = str(value).strip() if field_type in {"number", "email", "tel"} else str(value)
+                    if field_type == "number":
+                        try:
+                            num_val = float(text_value)
+                        except ValueError:
+                            results.append({**base, "status": "invalid_value", "verified": False,
+                                            "message": "Numeric value required."})
+                            continue
+                        constraints = field.get("constraints") or {}
+                        min_val = constraints.get("min")
+                        max_val = constraints.get("max")
+                        if min_val is not None and str(min_val).strip() != "" and num_val < float(min_val):
+                            results.append({**base, "status": "invalid_value", "verified": False,
+                                            "message": f"Value must be at least {min_val}."})
+                            continue
+                        if max_val is not None and str(max_val).strip() != "" and num_val > float(max_val):
+                            results.append({**base, "status": "invalid_value", "verified": False,
+                                            "message": f"Value must be at most {max_val}."})
+                            continue
+                    elif field_type == "email":
+                        if not _EMAIL_RE.match(text_value):
+                            results.append({**base, "status": "invalid_value", "verified": False,
+                                            "message": "Valid email address is required."})
+                            continue
+                    elif field_type == "tel":
+                        if not _TEL_RE.match(text_value):
+                            results.append({**base, "status": "invalid_value", "verified": False,
+                                            "message": "Valid phone number is required."})
+                            continue
                     locator.fill(text_value)
-                    verified = locator.input_value() == text_value
+                    actual_val = locator.input_value()
+                    if field_type == "number":
+                        try:
+                            verified = float(actual_val) == float(text_value)
+                        except ValueError:
+                            verified = actual_val == text_value
+                    else:
+                        verified = actual_val == text_value
                 elif tag == "select" or field_type == "select":
                     if field.get("multiple"):
                         results.append({**base, "status": "unsupported_multiple_select", "verified": False,

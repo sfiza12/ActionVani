@@ -144,6 +144,7 @@ class BrowserManager:
         assert self._browser is not None
         # Service-worker requests bypass Playwright context routing.
         kwargs["service_workers"] = "block"
+        kwargs.setdefault("accept_downloads", True)
         context = self._browser.new_context(**kwargs)
         context.set_default_timeout(self.default_timeout_ms)
         self._contexts.append(context)

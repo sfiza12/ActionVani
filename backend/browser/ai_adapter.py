@@ -76,6 +76,10 @@ _ALIAS_GROUPS: dict[str, frozenset[str]] = {
     }),
     "date": frozenset({"dob", "dateofbirth", "birthdate", "date_of_birth", "birth_date"}),
     "gender": frozenset({"gender", "sex"}),
+    "address": frozenset({
+        "address", "current_address", "residential_address",
+        "present_address", "postal_address", "residence_address",
+    }),
     "agreement": frozenset({
         "agreement", "termsagreed", "terms_agreed", "agreed", "consent",
         "termsconsent", "terms_consent",
@@ -93,7 +97,9 @@ _CONSENT_TEXT = re.compile(
     r"affirm(?:ation)?|acknowledg(?:e|ment)|certify|authorize|privacy\s+policy|i\s+have\s+read)\b"
 )
 
-_EXECUTABLE_TYPES = {"text", "date", "textarea", "select", "checkbox"}
+_EXECUTABLE_TYPES = {
+    "text", "date", "textarea", "select", "checkbox", "number", "email", "tel",
+}
 _KNOWN_FIELD_TYPES = _EXECUTABLE_TYPES | {
     "select-multiple", "radio", "password", "hidden", "file", "number",
     "email", "tel", "url", "search", "range", "color", "submit",
@@ -165,6 +171,7 @@ def _is_supported_field(field: Mapping[str, Any]) -> bool:
     if (
         field.get("disabled")
         or field.get("read_only")
+        or field.get("visible") is False
         or _is_sensitive_field(field)
         or _is_consent_field(field)
         or field_type not in _EXECUTABLE_TYPES
@@ -236,6 +243,7 @@ def _safe_semantic_description(value: Any) -> Optional[str]:
         "name": "Applicant details",
         "date": "Date of birth",
         "gender": "Sex",
+        "address": "Current residence",
         "agreement": "Declaration",
     }.get(group)
 

@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from app.api_routes import demo_router, router as api_router
 from app.models import HealthResponse, InfoResponse
 from app.websocket import router as websocket_router
 from app.workflow_orchestrator import (
@@ -65,6 +66,8 @@ app = FastAPI(
 )
 
 app.include_router(websocket_router)
+app.include_router(api_router)
+app.include_router(demo_router)
 
 
 # ---------------------------------------------------------------------------

@@ -91,6 +91,44 @@ def test_session_start_returns_generated_id_and_binds_connection(websocket_clien
     assert session.application_draft == {}
 
 
+def test_client_text_test_returns_ack_without_storing_message(websocket_client):
+    client, store = websocket_client
+    message = "Hello ActionVaani, testing backend connection."
+    with client.websocket_connect("/ws/session") as websocket:
+        ready = _start_session(websocket)
+        request = _envelope(
+            "client.text.test",
+            ready["session_id"],
+            "text-test-1",
+            {"text": message},
+        )
+        websocket.send_json(request)
+        response = websocket.receive_json()
+
+    assert response == {
+        "event": "client.text.test_result",
+        "session_id": ready["session_id"],
+        "request_id": "text-test-1",
+        "data": {"message": "Message received successfully by ActionVani backend."},
+    }
+    assert store.created_for_test[ready["session_id"]].application_draft == {}
+
+
+@pytest.mark.parametrize("data", [None, {}, {"text": "  "}, {"text": "x" * 501}])
+def test_client_text_test_rejects_invalid_payload(websocket_client, data):
+    client, _ = websocket_client
+    with client.websocket_connect("/ws/session") as websocket:
+        ready = _start_session(websocket)
+        websocket.send_json(
+            _envelope("client.text.test", ready["session_id"], "bad-text", data)
+        )
+        response = websocket.receive_json()
+
+    assert response["event"] == "error"
+    assert response["request_id"] == "bad-text"
+    assert response["data"]["code"] == "invalid_payload"
+
+
 def test_multiple_websocket_connections_have_independent_sessions(websocket_client):
     client, _ = websocket_client
     with client.websocket_connect("/ws/session") as first, client.websocket_connect(

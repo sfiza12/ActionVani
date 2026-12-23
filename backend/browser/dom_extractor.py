@@ -106,6 +106,31 @@ class DOMExtractor:
                         }))
                         : [];
 
+                    const activeSectionEl = document.getElementById("active-form-section-title");
+                    const closestFieldset = element.closest("fieldset");
+                    const closestLegend = closestFieldset
+                        ? closestFieldset.querySelector(":scope > legend")
+                        : null;
+                    const sectionContext = activeSectionEl
+                        ? cleanText(activeSectionEl.textContent)
+                        : (closestLegend ? cleanText(closestLegend.textContent) : null);
+
+                    const rectCount = element.getClientRects ? element.getClientRects().length : 0;
+                    const visible = Boolean(
+                        (element.offsetWidth > 0 || element.offsetHeight > 0 || rectCount > 0) &&
+                        !element.closest("[hidden]")
+                    );
+
+                    const isCheckable = tag === "input" && (inputType === "checkbox" || inputType === "radio");
+                    const hasValue = isCheckable
+                        ? Boolean(element.checked)
+                        : String(element.value || "").trim().length > 0;
+
+                    let validationError = null;
+                    if (element.willValidate && !element.validity.valid && element.validationMessage) {
+                        validationError = cleanText(element.validationMessage);
+                    }
+
                     // These are HTML constraint attributes, never live field values.
                     const constraints = {};
                     for (const [attribute, key] of [
@@ -130,9 +155,16 @@ class DOMExtractor:
                         option_value: tag === "input" && inputType === "radio"
                             ? element.value
                             : null,
-                        required: Boolean(element.required),
+                        required: Boolean(
+                            element.required ||
+                            labels.some((l) => l.trim().endsWith("*"))
+                        ),
                         disabled: Boolean(element.disabled),
                         read_only: Boolean(element.readOnly),
+                        visible: visible,
+                        has_value: hasValue,
+                        validation_error: validationError,
+                        section_context: sectionContext,
                         multiple: tag === "select" && Boolean(element.multiple),
                         selector: cssPath(element),
                         options: options,

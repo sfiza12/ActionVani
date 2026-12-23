@@ -217,7 +217,11 @@ def _is_mock_mode() -> bool:
     return env_mock.strip().lower() in ("true", "1", "yes", "on")
 
 
-def extract_document_information(document_path: str) -> dict:
+def extract_document_information(
+    document_path: str,
+    *,
+    category_hint: Optional[str] = None,
+) -> dict:
     """
     Public integration entrypoint for document OCR and structured information extraction.
 
@@ -348,6 +352,7 @@ def extract_document_information(document_path: str) -> dict:
         extraction_res = document_extractor.extract(
             full_text=combined_text,
             text_blocks=aggregated_blocks,
+            category_hint=category_hint,
         )
 
         overall_avg_conf = (
@@ -365,13 +370,20 @@ def extract_document_information(document_path: str) -> dict:
             overall_avg_conf is not None and overall_avg_conf < conf_threshold
         )
 
-        # Condition E: No structured fields extracted
-        has_no_extracted_fields = len(extraction_res.extracted_fields) == 0
+        is_visual_artifact = extraction_res.document_type in (
+            DocumentType.PHOTOGRAPH,
+            DocumentType.SIGNATURE,
+        )
+        # Condition E: No structured fields extracted (not applicable to visual-only photos/signatures)
+        has_no_extracted_fields = (not is_visual_artifact) and (
+            len(extraction_res.extracted_fields) == 0
+        )
 
         # Condition F: Unknown document type (DocumentType.OTHER)
         is_unknown_doc_type = extraction_res.document_type == DocumentType.OTHER
+        is_category_mismatch = bool(getattr(extraction_res, "category_mismatch", False))
 
-        # Unified manual review decision across all safety conditions (A through F)
+        # Unified manual review decision across all safety conditions (A through G)
         requires_review = (
             extraction_res.requires_user_review  # Condition A: Extractor requested review
             or truncation_notice is not None     # Condition B: PDF truncation
@@ -379,6 +391,7 @@ def extract_document_information(document_path: str) -> dict:
             or is_low_confidence                 # Condition D: Low overall OCR confidence
             or has_no_extracted_fields           # Condition E: No structured fields extracted
             or is_unknown_doc_type               # Condition F: Unknown document type
+            or is_category_mismatch              # Condition G: Category hint disagrees with content
         )
 
         elapsed = round(time.monotonic() - start_time, 4)
@@ -398,7 +411,20 @@ def extract_document_information(document_path: str) -> dict:
             processing_time_seconds=elapsed,
             error_message=truncation_notice,
         )
-        return response.model_dump()
+        out = response.model_dump()
+        out["academic_level"] = getattr(extraction_res, "academic_level", None)
+        out["secondary_document_types"] = getattr(
+            extraction_res, "secondary_document_types", []
+        )
+        out["category_mismatch"] = is_category_mismatch
+        out["expected_category"] = getattr(extraction_res, "expected_category", None)
+        out["detected_document_type"] = getattr(
+            extraction_res, "detected_document_type", extraction_res.document_type.value
+        )
+        out["category_mismatch_message"] = getattr(
+            extraction_res, "category_mismatch_message", None
+        )
+        return out
 
     except (AIInputError, AIFileError, AIModelUnavailableError):
         # Explicit contract errors are re-raised

@@ -1517,6 +1517,12 @@ class DocumentType(str, Enum):
     MARKS_CARD = "marks_card"
     RATION_CARD = "ration_card"
     BANK_PASSBOOK = "bank_passbook"
+    BONAFIDE_CERTIFICATE = "bonafide_certificate"
+    DOMICILE_CERTIFICATE = "domicile_certificate"
+    COLLEGE_ID = "college_id"
+    DISABILITY_CERTIFICATE = "disability_certificate"
+    PHOTOGRAPH = "photograph"
+    SIGNATURE = "signature"
     OTHER = "other"
 
 

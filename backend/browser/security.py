@@ -23,8 +23,9 @@ Key Security Capabilities:
 import os
 import re
 import stat
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Set
+from typing import Iterable, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 
@@ -78,8 +79,17 @@ SENSITIVE_PARAM_KEYS: Set[str] = {
 
 
 def _canonical_demo_fixture_path() -> Path:
-    """Return the repository's backend/test_form.html without resolving links."""
+    """Return the repository's default legacy test fixture without resolving links."""
     return Path(os.path.abspath(__file__)).parent.parent / "test_form.html"
+
+
+def _canonical_demo_fixture_paths() -> tuple[Path, ...]:
+    """Return all approved repository demo fixture files without resolving links."""
+    base = Path(os.path.abspath(__file__)).parent.parent
+    return (
+        base / "demo_scholarship_form.html",
+        base / "test_form.html",
+    )
 
 
 def _normalized_path(path: Path | str) -> str:
@@ -104,14 +114,18 @@ def _contains_reparse_point(path: Path | str) -> bool:
 
 
 def _is_safe_fixture(path: Path | str) -> bool:
-    """Require the exact canonical fixture to be a regular, non-linked file."""
-    canonical = _canonical_demo_fixture_path()
-    if _normalized_path(path) != _normalized_path(canonical):
+    """Require the fixture to be one of the canonical, regular, non-linked demo files."""
+    norm = _normalized_path(path)
+    matched = next(
+        (c for c in _canonical_demo_fixture_paths() if norm == _normalized_path(c)),
+        None,
+    )
+    if matched is None:
         return False
-    if _contains_reparse_point(canonical):
+    if _contains_reparse_point(matched):
         return False
     try:
-        return stat.S_ISREG(os.lstat(canonical).st_mode)
+        return stat.S_ISREG(os.lstat(matched).st_mode)
     except (OSError, TypeError, ValueError):
         return False
 
@@ -132,6 +146,79 @@ def is_sensitive_key(key: str) -> bool:
     # Check segmented tokens (e.g., "user_password", "login_otp", "applicant_aadhaar")
     tokens = re.split(r"[_.-]+", cleaned)
     return any(token in SENSITIVE_PARAM_KEYS for token in tokens)
+
+
+DEFAULT_DEMO_PORTAL_URL = "http://localhost:3000"
+ALLOWED_DEMO_PORTAL_HOSTS: Set[str] = {"localhost", "127.0.0.1"}
+ALLOWED_DEMO_PORTAL_PORT = 3000
+
+
+@dataclass(frozen=True)
+class DemoPortalConfig:
+    """Trusted configuration for the optional local NSSAP demonstration portal."""
+
+    enabled: bool
+    url: str
+    origin: Optional[Tuple[str, str, int]] = None
+
+
+def _is_truthy_env(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_exact_origin(url: str) -> Optional[Tuple[str, str, int]]:
+    """Return (scheme, hostname, port) when url has a valid http/https origin without credentials."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, hostname, port)
+
+
+def get_demo_portal_config() -> DemoPortalConfig:
+    """
+    Read NSSAP demo portal settings from environment variables.
+
+    Demo portal support is disabled by default. When ACTIONVANI_DEMO_PORTAL_ENABLED=1,
+    only localhost or 127.0.0.1 on port 3000 (http/https) is accepted.
+    """
+    enabled = _is_truthy_env(os.environ.get("ACTIONVANI_DEMO_PORTAL_ENABLED"))
+    raw_url = (os.environ.get("ACTIONVANI_DEMO_PORTAL_URL") or DEFAULT_DEMO_PORTAL_URL).strip()
+    if not enabled:
+        return DemoPortalConfig(enabled=False, url=DEFAULT_DEMO_PORTAL_URL, origin=None)
+
+    parsed = urlparse(raw_url)
+    origin = _parse_exact_origin(raw_url)
+    if (
+        origin is None
+        or origin[1] not in ALLOWED_DEMO_PORTAL_HOSTS
+        or origin[2] != ALLOWED_DEMO_PORTAL_PORT
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SecurityError(
+            "Invalid ACTIONVANI_DEMO_PORTAL_URL: only http(s)://localhost:3000 or http(s)://127.0.0.1:3000 is permitted."
+        )
+    normalized_url = f"{origin[0]}://{origin[1]}:{origin[2]}"
+    if parsed.path and parsed.path != "/":
+        normalized_url = f"{normalized_url}{parsed.path}"
+    return DemoPortalConfig(enabled=True, url=normalized_url, origin=origin)
 
 
 class SecurityError(Exception):
@@ -169,6 +256,7 @@ class SecurityPolicy:
         allowed_domains: Optional[Iterable[str]] = None,
         allow_file_scheme: bool = False,
         allowed_local_file: Optional[Path | str] = None,
+        allowed_origins: Optional[Iterable[Tuple[str, str, int] | str]] = None,
     ) -> None:
         """
         Initialize the security policy.
@@ -178,11 +266,25 @@ class SecurityPolicy:
             allow_file_scheme: True to allow file:// URLs. Defaults to False for security.
             allowed_local_file: Optional exact fixture path. File access is never
                                 permitted outside backend/test_form.html.
+            allowed_origins: Optional exact (scheme, host, port) origins (e.g. demo portal).
         """
         if allowed_domains is None:
             self._allowed_domains: Set[str] = set(DEFAULT_ALLOWED_DOMAINS)
         else:
             self._allowed_domains = {d.strip().lower() for d in allowed_domains if d.strip()}
+
+        self._allowed_origins: Set[Tuple[str, str, int]] = set()
+        if allowed_origins is not None:
+            for item in allowed_origins:
+                if isinstance(item, str):
+                    origin = _parse_exact_origin(item)
+                    if origin is not None:
+                        self._allowed_origins.add(origin)
+                elif isinstance(item, tuple) and len(item) == 3:
+                    scheme, host, port = item
+                    self._allowed_origins.add(
+                        (str(scheme).lower(), str(host).strip().lower(), int(port))
+                    )
 
         self.allow_file_scheme = allow_file_scheme
         self.allowed_local_file: Optional[Path] = None
@@ -193,7 +295,7 @@ class SecurityPolicy:
                 else Path(os.path.abspath(os.fspath(allowed_local_file)))
             )
             if _is_safe_fixture(requested_fixture):
-                self.allowed_local_file = _canonical_demo_fixture_path()
+                self.allowed_local_file = requested_fixture
 
     @staticmethod
     def resolve_local_file_url(url: str) -> Optional[Path]:
@@ -298,6 +400,19 @@ class SecurityPolicy:
 
         return False
 
+    def is_origin_allowed(self, url: str) -> bool:
+        """Return True if *url* matches an explicitly allowlisted exact (scheme, host, port) origin."""
+        origin = _parse_exact_origin(url)
+        return origin is not None and origin in self._allowed_origins
+
+    def is_url_allowed(self, url: str) -> bool:
+        """Return True if *url* passes full URL/origin/domain validation without raising."""
+        try:
+            self.validate_url(url)
+            return True
+        except SecurityError:
+            return False
+
     def validate_url(self, url: str) -> str:
         """
         Validate that a URL is safe to navigate to.
@@ -307,12 +422,16 @@ class SecurityPolicy:
 
         Raises:
             DisallowedSchemeError: If scheme is unsupported, dangerous, or file:// is disabled.
-            DisallowedDomainError: If domain is not in the allowlist.
+            DisallowedDomainError: If domain/origin is not in the allowlist.
         """
         if not url or not isinstance(url, str):
             raise SecurityError("URL must be a non-empty string.")
 
-        parsed = urlparse(url.strip())
+        try:
+            parsed = urlparse(url.strip())
+        except ValueError as exc:
+            raise SecurityError("Malformed URL.") from exc
+
         scheme = (parsed.scheme or "").lower()
 
         # 1. Scheme check
@@ -333,10 +452,19 @@ class SecurityPolicy:
                 f"Scheme '{scheme}' is forbidden. Only 'http' and 'https' are allowed."
             )
 
-        # 2. Hostname check
+        # Reject embedded credentials / userinfo (prevents credential leaks and @ host spoofing)
+        if parsed.username is not None or parsed.password is not None:
+            raise DisallowedDomainError(
+                f"Embedded credentials are forbidden in URL '{self.sanitize_url(url)}'."
+            )
+
+        # 2. Hostname & exact-origin check
         hostname = parsed.hostname
         if not hostname:
             raise DisallowedDomainError(f"URL '{self.sanitize_url(url)}' has no valid host.")
+
+        if self.is_origin_allowed(url):
+            return url.strip()
 
         if not self.is_domain_allowed(hostname):
             raise DisallowedDomainError(
