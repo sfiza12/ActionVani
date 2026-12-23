@@ -1348,6 +1348,8 @@ class WorkflowRouter:
     ) -> dict[str, Any]:
         if not isinstance(data, dict):
             return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if isinstance(data.get("language"), str) and data["language"].strip():
+            self._session_languages[sid] = normalize_language(data["language"])
         auth_err = self._authorize_demo_portal_session(sid, rid, data)
         if auth_err is not None:
             return auth_err
@@ -1630,6 +1632,8 @@ class WorkflowRouter:
     ) -> dict[str, Any]:
         if not isinstance(data, dict):
             return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        if isinstance(data.get("language"), str) and data["language"].strip():
+            self._session_languages[sid] = normalize_language(data["language"])
         auth_err = self._authorize_demo_portal_session(sid, rid, data)
         if auth_err is not None:
             return auth_err
