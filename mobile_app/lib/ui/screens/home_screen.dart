@@ -7,7 +7,10 @@ import '../widgets/microphone_button.dart';
 import '../widgets/recording_indicator.dart';
 import '../widgets/backend_test_panel.dart';
 import '../widgets/activity_feed.dart';
+import '../../l10n/app_strings.dart';
+import '../../main.dart';
 import '../../services/backend_config.dart';
+import '../../services/language_service.dart';
 import '../../services/media_services.dart';
 import '../../services/session_service.dart';
 import '../../services/workflow_controller.dart';
@@ -99,6 +102,40 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
   late VoiceUiState _demoState;
 
   String _language = 'English';
+  LanguagePreferencesService? _languageService;
+
+  static String _labelForAppLanguage(AppLanguage lang) {
+    switch (lang) {
+      case AppLanguage.hindi:
+        return 'हिन्दी';
+      case AppLanguage.kannada:
+        return 'ಕನ್ನಡ';
+      case AppLanguage.english:
+        return 'English';
+    }
+  }
+
+  void _syncLanguageFromService() {
+    final svc = _languageService;
+    if (svc == null || !mounted) return;
+    final nextLabel = _labelForAppLanguage(svc.current);
+    if (_language != nextLabel) {
+      setState(() => _language = nextLabel);
+    }
+    widget.workflowController?.setLanguageCode(svc.code);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final svc = ActionVaniSessionScope.maybeLanguageServiceOf(context);
+    if (!identical(svc, _languageService)) {
+      _languageService?.removeListener(_syncLanguageFromService);
+      _languageService = svc;
+      _languageService?.addListener(_syncLanguageFromService);
+      _syncLanguageFromService();
+    }
+  }
   int _demoRequest = 0;
   VoiceUiState _liveVoiceState = VoiceUiState.idle;
   bool _isExtractingDocument = false;
@@ -204,6 +241,18 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           result: result,
         ),
       );
+      if (controller.pendingDocumentSlot != null &&
+          controller.authToken != null &&
+          controller.authToken!.isNotEmpty) {
+        try {
+          await AuthProfileService().uploadDocument(
+            authToken: controller.authToken!,
+            file: file,
+          );
+        } catch (_) {
+          // Proceed to executeDocumentUploads even if upload fails so slot feedback surfaces.
+        }
+      }
       if (editedPatch != null && editedPatch.isNotEmpty && mounted) {
         if (controller.pendingDocumentSlot != null) {
           await controller.executeDocumentUploads();
@@ -262,6 +311,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
 
   @override
   void dispose() {
+    _languageService?.removeListener(_syncLanguageFromService);
     _requestController.dispose();
     _scrollController.dispose();
     _demoRequest++;
@@ -561,9 +611,9 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
               setState(() {
                 _language = value;
               });
-              widget.workflowController?.setLanguageCode(
-                TtsService.languageCodeFromLabel(value),
-              );
+              final lang = AppLanguage.fromCodeOrName(value);
+              ActionVaniSessionScope.maybeLanguageServiceOf(context)?.setLanguage(lang);
+              widget.workflowController?.setLanguageCode(lang.code);
               widget.onLanguageChanged?.call(value);
             },
             itemBuilder: (_) => const [
@@ -572,7 +622,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
               PopupMenuItem(value: 'ಕನ್ನಡ', child: Text('ಕನ್ನಡ')),
             ],
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Row(
                 children: [
                   const Icon(Icons.language_rounded, color: _navy),
@@ -1910,7 +1960,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           border: Border.all(color: const Color(0xFF9AC9AA)),
         ),
         child: const Text(
-          'Application verified and ready for final submission. Final declaration and submission remain disabled in Phase 2F.',
+          'Application verified and ready for explicit final declaration and submission.',
           style: TextStyle(
             color: _ink,
             fontSize: 13,
@@ -1931,9 +1981,10 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
     final Color dotColor = isConnected
         ? const Color(0xFF1F8A5B)
         : (isConnecting ? const Color(0xFFD9822B) : const Color(0xFFD94B3D));
+    final l10n = AppStrings.of(context);
     final String statusText = isConnected
-        ? 'Connected'
-        : (isConnecting ? 'Connecting...' : 'Disconnected');
+        ? l10n.connected
+        : (isConnecting ? l10n.connecting : l10n.disconnected);
     final section = controller.currentSectionTitle;
 
     return Padding(

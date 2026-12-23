@@ -228,6 +228,29 @@ class ProfileStore:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (user_id, field_key)
                 );
+                CREATE TABLE IF NOT EXISTS portal_accounts (
+                    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                    portal_origin TEXT NOT NULL,
+                    portal_username TEXT NOT NULL,
+                    account_label TEXT NOT NULL DEFAULT '',
+                    linked_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, portal_origin)
+                );
+                CREATE TABLE IF NOT EXISTS applications (
+                    application_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                    portal_origin TEXT NOT NULL DEFAULT '',
+                    portal_name TEXT NOT NULL DEFAULT 'NSSAP Scholarship Portal',
+                    scheme TEXT NOT NULL DEFAULT 'scholarship',
+                    current_section TEXT NOT NULL DEFAULT '',
+                    completed_sections_json TEXT NOT NULL DEFAULT '[]',
+                    missing_fields_json TEXT NOT NULL DEFAULT '[]',
+                    workflow_state TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+                    reference_number TEXT,
+                    receipt_id TEXT,
+                    status_message TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             existing_cols = {
@@ -736,6 +759,355 @@ class ProfileStore:
             if legacy.is_file() and legacy.is_relative_to(self._legacy_temp_upload_dir):
                 return legacy
             return None
+
+    def reprocess_document(
+        self,
+        *,
+        user_id: str,
+        document_id: str,
+        extractor_fn: Any,
+    ) -> dict[str, Any]:
+        """Re-extract an existing uploaded document without silently overwriting verified profile data."""
+        file_path = self.get_document_file_path(user_id=user_id, document_id=document_id)
+        if file_path is None:
+            raise KeyError("Document file not found.")
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT filename, category, document_type, extracted_fields_json, verified "
+                "FROM documents WHERE document_id = ? AND user_id = ?",
+                (document_id, user_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Document not found.")
+
+            old_doc_type = str(row["document_type"] or "")
+            old_fields = json.loads(row["extracted_fields_json"] or "{}")
+            was_verified = bool(row["verified"])
+
+        extraction = extractor_fn(str(file_path), str(row["category"] or "general"))
+        new_doc_type = str(extraction.get("document_type") or old_doc_type)
+        raw_new = extraction.get("extracted_fields") or {}
+
+        merged_fields: dict[str, dict[str, Any]] = {}
+        changed_fields: list[dict[str, Any]] = []
+        new_fields: list[dict[str, Any]] = []
+        unchanged_fields: list[str] = []
+
+        if isinstance(raw_new, dict):
+            for k, item in raw_new.items():
+                if not isinstance(item, dict):
+                    continue
+                new_val = str(item.get("value") or "").strip()
+                if not new_val:
+                    continue
+                old_item = old_fields.get(k) if isinstance(old_fields, dict) else None
+                old_val = (
+                    str(old_item.get("value") or "").strip()
+                    if isinstance(old_item, dict)
+                    else ""
+                )
+                entry = {
+                    "value": new_val,
+                    "confidence": item.get("confidence", 0.8),
+                    "source_page": item.get("source_page", 1),
+                    "source_document_id": document_id,
+                }
+                if old_val and old_val != new_val:
+                    entry["previous_value"] = old_val
+                    changed_fields.append({"field": k, "old_value": old_val, "new_value": new_val})
+                elif not old_val:
+                    new_fields.append({"field": k, "new_value": new_val})
+                else:
+                    unchanged_fields.append(k)
+                merged_fields[k] = entry
+
+        # Preserve any previously verified fields not re-emitted unless superseded
+        if isinstance(old_fields, dict):
+            for k, old_item in old_fields.items():
+                if k not in merged_fields and isinstance(old_item, dict) and old_item.get("value"):
+                    merged_fields[k] = dict(old_item)
+
+        has_changes = bool(changed_fields or new_fields or (new_doc_type != old_doc_type))
+        requires_review = has_changes or not was_verified
+
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE documents SET document_type = ?, extracted_fields_json = ?, verified = ? "
+                "WHERE document_id = ? AND user_id = ?",
+                (
+                    new_doc_type,
+                    json.dumps(merged_fields),
+                    0 if has_changes else int(was_verified),
+                    document_id,
+                    user_id,
+                ),
+            )
+            if has_changes:
+                conn.execute(
+                    "UPDATE profile_fields SET verified = 0 "
+                    "WHERE user_id = ? AND source_document_id = ?",
+                    (user_id, document_id),
+                )
+
+        return {
+            "document_id": document_id,
+            "filename": str(row["filename"]),
+            "old_document_type": old_doc_type,
+            "new_document_type": new_doc_type,
+            "changed_fields": changed_fields,
+            "new_fields": new_fields,
+            "unchanged_fields": unchanged_fields,
+            "requires_user_review": requires_review,
+            "verified_profile_preserved": True,
+        }
+
+    def reprocess_user_documents(
+        self,
+        *,
+        user_id: str,
+        extractor_fn: Any,
+    ) -> dict[str, Any]:
+        docs = self.list_documents(user_id)
+        results = []
+        for d in docs:
+            try:
+                results.append(
+                    self.reprocess_document(
+                        user_id=user_id,
+                        document_id=d["document_id"],
+                        extractor_fn=extractor_fn,
+                    )
+                )
+            except Exception as exc:
+                results.append(
+                    {
+                        "document_id": d["document_id"],
+                        "filename": d.get("filename"),
+                        "error": str(exc),
+                        "requires_user_review": False,
+                    }
+                )
+        return {
+            "total": len(results),
+            "needs_review": sum(1 for r in results if r.get("requires_user_review")),
+            "results": results,
+        }
+
+    def link_portal_account(
+        self,
+        *,
+        user_id: str,
+        portal_origin: str,
+        portal_username: str,
+        account_label: str = "",
+    ) -> dict[str, Any]:
+        clean_origin = portal_origin.strip().rstrip("/")
+        clean_user = portal_username.strip()
+        if not clean_origin or not clean_user:
+            raise ValueError("portal_origin and portal_username are required.")
+        now = _now_iso()
+        with self._connect() as conn:
+            existing_owner = conn.execute(
+                "SELECT user_id FROM portal_accounts "
+                "WHERE portal_origin = ? AND LOWER(portal_username) = LOWER(?) AND user_id != ?",
+                (clean_origin, clean_user, user_id),
+            ).fetchone()
+            if existing_owner is not None and not clean_user.lower().endswith(".demo"):
+                raise ValueError(
+                    "This portal account is already linked to another ActionVani user."
+                )
+            conn.execute(
+                """
+                INSERT INTO portal_accounts (user_id, portal_origin, portal_username, account_label, linked_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, portal_origin) DO UPDATE SET
+                    portal_username = excluded.portal_username,
+                    account_label = excluded.account_label,
+                    linked_at = excluded.linked_at
+                """,
+                (user_id, clean_origin, clean_user, account_label.strip(), now),
+            )
+        return {
+            "user_id": user_id,
+            "portal_origin": clean_origin,
+            "portal_username": clean_user,
+            "account_label": account_label.strip(),
+            "linked_at": now,
+        }
+
+    def get_portal_account(self, *, user_id: str, portal_origin: str) -> dict[str, Any] | None:
+        clean_origin = portal_origin.strip().rstrip("/")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT user_id, portal_origin, portal_username, account_label, linked_at "
+                "FROM portal_accounts WHERE user_id = ? AND portal_origin = ?",
+                (user_id, clean_origin),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def unlink_portal_account(self, *, user_id: str, portal_origin: str) -> bool:
+        clean_origin = portal_origin.strip().rstrip("/")
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM portal_accounts WHERE user_id = ? AND portal_origin = ?",
+                (user_id, clean_origin),
+            )
+            return cur.rowcount > 0
+
+    def update_document_category(
+        self, *, user_id: str, document_id: str, category: str
+    ) -> dict[str, Any]:
+        clean_cat = (category or "").strip()
+        if not clean_cat:
+            raise ValueError("Category cannot be empty.")
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE documents SET category = ? WHERE document_id = ? AND user_id = ?",
+                (clean_cat, document_id, user_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError("Document not found.")
+            return {"document_id": document_id, "category": clean_cat}
+
+    def update_profile_fields(
+        self,
+        *,
+        user_id: str,
+        updates: dict[str, Any],
+        account_full_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Update editable applicant profile fields with user_confirmed provenance."""
+        protected_keys = {"user_id", "email", "password", "password_hash", "token"}
+        now = _now_iso()
+        updated_keys: list[str] = []
+        rejected_keys: list[str] = []
+        with self._connect() as conn:
+            if account_full_name is not None and account_full_name.strip():
+                conn.execute(
+                    "UPDATE users SET full_name = ? WHERE user_id = ?",
+                    (account_full_name.strip(), user_id),
+                )
+            for raw_k, raw_v in (updates or {}).items():
+                k = str(raw_k).strip()
+                val = str(raw_v or "").strip()
+                if not k or k.lower() in protected_keys:
+                    if k:
+                        rejected_keys.append(k)
+                    continue
+                if is_sensitive_field_identifier(k) or contains_restricted_secret(val) or k in _RESTRICTED_BANK_PROFILE_KEYS:
+                    rejected_keys.append(k)
+                    continue
+                if not val:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO profile_fields (
+                        user_id, field_key, field_value, confidence, source_document_id,
+                        source_page, verified, conflict_flag, updated_at
+                    ) VALUES (?, ?, ?, 1.0, 'user_confirmed', 1, 1, 0, ?)
+                    ON CONFLICT(user_id, field_key) DO UPDATE SET
+                        field_value = excluded.field_value,
+                        confidence = 1.0,
+                        source_document_id = 'user_confirmed',
+                        verified = 1,
+                        conflict_flag = 0,
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id, k, val, now),
+                )
+                updated_keys.append(k)
+        return {
+            "updated_keys": updated_keys,
+            "rejected_keys": rejected_keys,
+            "updated_at": now,
+        }
+
+    def upsert_application_record(
+        self,
+        *,
+        application_id: str,
+        user_id: str,
+        portal_origin: str = "",
+        portal_name: str = "NSSAP Scholarship Portal",
+        scheme: str = "scholarship",
+        current_section: str = "",
+        completed_sections: list[str] | None = None,
+        missing_fields: list[str] | None = None,
+        workflow_state: str = "IN_PROGRESS",
+        reference_number: str | None = None,
+        receipt_id: str | None = None,
+        status_message: str = "",
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        completed_json = json.dumps(list(completed_sections or []))
+        missing_json = json.dumps(list(missing_fields or []))
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO applications (
+                    application_id, user_id, portal_origin, portal_name, scheme,
+                    current_section, completed_sections_json, missing_fields_json,
+                    workflow_state, reference_number, receipt_id, status_message, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(application_id) DO UPDATE SET
+                    portal_origin = CASE WHEN excluded.portal_origin != '' THEN excluded.portal_origin ELSE applications.portal_origin END,
+                    portal_name = CASE WHEN excluded.portal_name != '' THEN excluded.portal_name ELSE applications.portal_name END,
+                    scheme = CASE WHEN excluded.scheme != '' THEN excluded.scheme ELSE applications.scheme END,
+                    current_section = excluded.current_section,
+                    completed_sections_json = excluded.completed_sections_json,
+                    missing_fields_json = excluded.missing_fields_json,
+                    workflow_state = excluded.workflow_state,
+                    reference_number = COALESCE(excluded.reference_number, applications.reference_number),
+                    receipt_id = COALESCE(excluded.receipt_id, applications.receipt_id),
+                    status_message = excluded.status_message,
+                    updated_at = excluded.updated_at
+                WHERE applications.user_id = excluded.user_id
+                """,
+                (
+                    application_id,
+                    user_id,
+                    portal_origin,
+                    portal_name,
+                    scheme,
+                    current_section,
+                    completed_json,
+                    missing_json,
+                    workflow_state,
+                    reference_number,
+                    receipt_id,
+                    status_message,
+                    now,
+                ),
+            )
+        return {"application_id": application_id, "workflow_state": workflow_state, "updated_at": now}
+
+    def list_applications(self, user_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM applications WHERE user_id = ? ORDER BY updated_at DESC",
+                (user_id,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "application_id": r["application_id"],
+                        "user_id": r["user_id"],
+                        "portal_origin": r["portal_origin"],
+                        "portal_name": r["portal_name"],
+                        "scheme": r["scheme"],
+                        "current_section": r["current_section"],
+                        "completed_sections": json.loads(r["completed_sections_json"] or "[]"),
+                        "missing_fields": json.loads(r["missing_fields_json"] or "[]"),
+                        "workflow_state": r["workflow_state"],
+                        "reference_number": r["reference_number"],
+                        "receipt_id": r["receipt_id"],
+                        "status_message": r["status_message"],
+                        "updated_at": r["updated_at"],
+                    }
+                )
+            return out
 
 
 profile_store = ProfileStore()

@@ -37,7 +37,12 @@ from app.candidate_resolver import (
     _normalize_canonical_date,
     build_section_candidate_values,
 )
+from app.conversational_reasoner import ReasoningContext, conversational_reasoner
+from app.conversational_resolver import format_friendly_validation_error, format_natural_question
+from app.dialogue_state import dialogue_state_manager
+from app.i18n import localized_field_label, localized_option_label, normalize_language, t
 from app.nl_extractor import extract_conversational_fields
+from app.semantic_input import semantic_input_processor
 from app.profile_store import profile_store
 from app.receipt_store import receipt_store
 from app.requirement_engine import evaluate_requirements
@@ -517,6 +522,7 @@ class WorkflowRouter:
         self._session_intents: dict[str, str] = {}
         self._session_uploaded_docs: dict[str, list[str]] = {}
         self._session_transport_encrypted: dict[str, bool] = {}
+        self._session_languages: dict[str, str] = {}
 
     def close_session(self, sid: str) -> None:
         """Clear in-memory citizen information retained for workflow routing."""
@@ -525,6 +531,7 @@ class WorkflowRouter:
         self._session_intents.pop(sid, None)
         self._session_uploaded_docs.pop(sid, None)
         self._session_transport_encrypted.pop(sid, None)
+        self._session_languages.pop(sid, None)
 
     async def handle_envelope(
         self, websocket: WebSocket, envelope: SessionEnvelope
@@ -562,11 +569,30 @@ class WorkflowRouter:
         sid = envelope.session_id
         rid = envelope.request_id
         data = envelope.data or {}
+        if isinstance(data, dict) and isinstance(data.get("language"), str) and data["language"].strip():
+            self._session_languages[sid] = normalize_language(data["language"])
         if websocket is not None:
             self._session_transport_encrypted[sid] = is_encrypted_transport(
                 scheme=getattr(websocket.url, "scheme", None),
                 headers=getattr(websocket, "headers", None),
                 client_host=getattr(getattr(websocket, "client", None), "host", None),
+            )
+
+        if event == "session.language":
+            lang = self._session_languages.get(sid, "en")
+            orch = get_or_create_orchestrator(sid)
+            pending_q = orch._pending_question if orch else None
+            if isinstance(pending_q, dict):
+                pending_q = self._localize_pending_question(dict(pending_q), lang)
+            return _ok(
+                rid,
+                sid,
+                "session.language_updated",
+                {
+                    "language": lang,
+                    "message": t("language_updated", lang),
+                    "pending_question": pending_q,
+                },
             )
 
         if event == "user.text.submit":
@@ -634,6 +660,12 @@ class WorkflowRouter:
 
         if event == "portal.login":
             return await self._handle_portal_login(sid, rid, data)
+
+        if event == "portal.register":
+            return await self._handle_portal_register(sid, rid, data)
+
+        if event == "portal.unlink":
+            return await self._handle_portal_unlink(sid, rid, data)
 
         if event == "section.execute":
             return await self._handle_section_execute(sid, rid, data)
@@ -1153,6 +1185,7 @@ class WorkflowRouter:
             )
 
         orch = get_or_create_orchestrator(sid)
+        orch.bind_user(bound_user_id)
         result = await orch.portal_login(
             username=username.strip(),
             password=password,
@@ -1164,6 +1197,17 @@ class WorkflowRouter:
                 str(result.get("error_code")),
                 str(result.get("error") or "Portal sign-in failed."),
             )
+
+        if result.get("success") and bound_user_id:
+            try:
+                profile_store.link_portal_account(
+                    user_id=bound_user_id,
+                    portal_origin=str(demo_portal.url or "http://localhost:3000").rstrip("/"),
+                    portal_username=username.strip(),
+                    account_label="NSSAP Demo Portal",
+                )
+            except Exception:
+                pass
 
         fields = result.get("fields", [])
         return _ok(
@@ -1184,6 +1228,91 @@ class WorkflowRouter:
                     "documents_uploaded": 0,
                 },
                 "stop_after_init": True,
+            },
+        )
+
+    async def _handle_portal_register(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return _err(rid, sid, "invalid_payload", "data must be a JSON object.")
+        demo_portal = get_demo_portal_config()
+        if not demo_portal.enabled:
+            return _err(rid, sid, "navigation_not_allowed", "Demo portal is not enabled.")
+        bound_user_id = self._session_users.get(sid)
+        token = data.get("auth_token")
+        if isinstance(token, str) and token.strip():
+            auth_user = profile_store.authenticate_token(token)
+            if auth_user is None:
+                return _err(rid, sid, "unauthorized", "Invalid or expired auth_token.")
+            bound_user_id = auth_user["user_id"]
+            self._session_users[sid] = bound_user_id
+        elif bound_user_id is None:
+            return _err(rid, sid, "unauthorized", "Valid auth_token is required.")
+
+        full_name = str(data.get("full_name") or "").strip()
+        username = str(data.get("username") or "").strip()
+        email = str(data.get("email") or "").strip()
+        mobile = str(data.get("mobile") or "").strip()
+        password = str(data.get("password") or "")
+        if not all([full_name, username, email, mobile, password]):
+            return _err(rid, sid, "invalid_payload", "full_name, username, email, mobile, and password are required.")
+
+        orch = get_or_create_orchestrator(sid)
+        orch.bind_user(bound_user_id)
+        result = await orch.portal_register(
+            full_name=full_name,
+            username=username,
+            email=email,
+            mobile=mobile,
+            password=password,
+        )
+        if result.get("error_code"):
+            return _err(rid, sid, str(result["error_code"]), str(result.get("error") or "Portal registration failed."))
+        if result.get("success") and bound_user_id:
+            profile_store.link_portal_account(
+                user_id=bound_user_id,
+                portal_origin=str(demo_portal.url or "http://localhost:3000").rstrip("/"),
+                portal_username=username,
+                account_label="NSSAP Applicant Account",
+            )
+        return _ok(
+            rid,
+            sid,
+            "portal.register_result",
+            {
+                "success": True,
+                "portal_state": result.get("portal_state"),
+                "portal_username": username,
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_portal_unlink(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        demo_portal = get_demo_portal_config()
+        bound_user_id = self._session_users.get(sid)
+        if isinstance(data, dict) and isinstance(data.get("auth_token"), str):
+            auth_user = profile_store.authenticate_token(data["auth_token"])
+            if auth_user is not None:
+                bound_user_id = auth_user["user_id"]
+        if bound_user_id is None:
+            return _err(rid, sid, "unauthorized", "Authentication required.")
+        unlinked = profile_store.unlink_portal_account(
+            user_id=bound_user_id,
+            portal_origin=str(demo_portal.url or "http://localhost:3000").rstrip("/"),
+        )
+        orch = get_or_create_orchestrator(sid)
+        orch.reset_isolated_context()
+        return _ok(
+            rid,
+            sid,
+            "portal.unlink_result",
+            {
+                "success": True,
+                "unlinked": unlinked,
+                "portal_message": "Disconnected scholarship portal account and cleared browser session.",
             },
         )
 
@@ -1364,6 +1493,7 @@ class WorkflowRouter:
 
         if raw_action in {"restart_application", "new_conversation", "cancel_application"}:
             self._citizen_info.pop(sid, None)
+            dialogue_state_manager.reset(sid)
             orch._pending_question = None
             orch._completed_sections.clear()
             orch._dom_fields = []
@@ -1527,19 +1657,67 @@ class WorkflowRouter:
         merged_values.update(self._citizen_info.get(sid, {}))
 
         orch = get_or_create_orchestrator(sid)
+        dlg = dialogue_state_manager.get_or_create(sid, user_id=self._session_users.get(sid))
         pending = orch._pending_question
+        qid_clean = question_id.strip()
         fkey = (
             str(pending.get("field_key") or "")
-            if pending and pending.get("question_id") == question_id.strip()
+            if pending and pending.get("question_id") == qid_clean
             else None
         )
         has_dropdown_options = bool(
             pending
-            and pending.get("question_id") == question_id.strip()
+            and pending.get("question_id") == qid_clean
             and pending.get("raw_options")
         )
         extracted_answer = value
         if isinstance(value, str):
+            dlg.add_turn("user", value)
+            if pending and fkey:
+                r_ctx = ReasoningContext(
+                    user_message=value,
+                    language=self._session_languages.get(sid, "en"),
+                    workflow_phase=str(orch._section_state or "collecting_details"),
+                    current_section=str(pending.get("section_title") or ""),
+                    pending_field=fkey,
+                    pending_label=str(pending.get("label") or fkey),
+                    expected_type=str(pending.get("type") or "text"),
+                    completed_fields=list(dlg.previous_answers.keys()),
+                    recent_turns=list(dlg.recent_turns),
+                )
+                r_dec = conversational_reasoner.reason(r_ctx)
+                if r_dec.action == "explain_field":
+                    dlg.add_turn("assistant", r_dec.response_text)
+                    return self._format_section_result(
+                        rid,
+                        sid,
+                        {
+                            "success": True,
+                            "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                            "section_title": pending.get("section_title"),
+                            "portal_message": r_dec.response_text,
+                            "pending_question": pending,
+                            "fields": orch._dom_fields,
+                            "filled_fields": [],
+                            "missing_fields": [fkey],
+                            "validation_errors": [],
+                            "advanced": False,
+                            "completed_sections": list(orch._completed_sections),
+                        },
+                    )
+                if r_dec.action in {"pause_workflow", "resume_workflow", "restart_workflow", "cancel_workflow", "summarize_progress", "explain_missing"}:
+                    ctrl_map = {
+                        "pause_workflow": "pause_workflow",
+                        "resume_workflow": "resume_workflow",
+                        "restart_workflow": "restart_application",
+                        "cancel_workflow": "cancel_application",
+                        "summarize_progress": "refresh_status",
+                        "explain_missing": "summarize_missing",
+                    }
+                    return await self._handle_workflow_control(
+                        sid, rid, {"action": ctrl_map[r_dec.action], "confirm": False}
+                    )
+
             nl = extract_conversational_fields(value, pending_field=fkey)
             if nl.get("sensitive"):
                 return _err(
@@ -1553,6 +1731,63 @@ class WorkflowRouter:
                 # Preserve the user's raw utterance for context-aware dropdown resolution
                 # (handles multilingual aliases, ordinals, and negations like "not male").
                 extracted_answer = value.strip()
+            elif fkey and pending:
+                sem = semantic_input_processor.parse_for_field(
+                    value,
+                    field_key=fkey,
+                    field_label=str(pending.get("label") or fkey),
+                    field_type=str(pending.get("type") or "text"),
+                    raw_options=pending.get("raw_options"),
+                    constraints=pending.get("constraints"),
+                )
+                if not sem.valid:
+                    err_msg = sem.error_message or f"Please provide a valid value for {pending.get('label') or fkey}."
+                    dlg.add_turn("assistant", err_msg)
+                    return self._format_section_result(
+                        rid,
+                        sid,
+                        {
+                            "success": True,
+                            "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                            "section_title": pending.get("section_title"),
+                            "portal_message": err_msg,
+                            "pending_question": pending,
+                            "fields": orch._dom_fields,
+                            "filled_fields": [],
+                            "missing_fields": [fkey],
+                            "validation_errors": [],
+                            "advanced": False,
+                            "completed_sections": list(orch._completed_sections),
+                        },
+                    )
+                extracted_answer = sem.canonical_value
+                grouped = semantic_input_processor.extract_grouped_fields(
+                    value, pending_field=fkey
+                )
+                if fkey and fkey in grouped and str(grouped[fkey]).strip():
+                    extracted_answer = grouped[fkey]
+                for gk, gv in grouped.items():
+                    if gk != fkey and gk not in merged_values:
+                        self._citizen_info.setdefault(sid, {})[gk] = gv
+                        merged_values[gk] = gv
+                if str(grouped.get("sameAsCommunication") or "").lower() == "true":
+                    for comm_k, perm_k in (
+                        ("commHouseNumber", "permHouseNumber"),
+                        ("commStreet", "permStreet"),
+                        ("commVillageCity", "permVillageCity"),
+                        ("commTaluk", "permTaluk"),
+                        ("commDistrict", "permDistrict"),
+                        ("commState", "permState"),
+                        ("commPinCode", "permPinCode"),
+                    ):
+                        comm_v = extracted_answer if fkey == comm_k else merged_values.get(comm_k)
+                        if comm_v and not str(merged_values.get(perm_k) or "").strip():
+                            self._citizen_info.setdefault(sid, {})[perm_k] = comm_v
+                            merged_values[perm_k] = comm_v
+                if sem.extra_fields:
+                    for ek, ev in sem.extra_fields.items():
+                        self._citizen_info.setdefault(sid, {})[ek] = ev
+                        merged_values[ek] = ev
             elif nl_fields:
                 for nk, nv in nl_fields.items():
                     self._citizen_info.setdefault(sid, {})[nk] = nv
@@ -1571,6 +1806,8 @@ class WorkflowRouter:
                 if norm_dob:
                     extracted_answer = norm_dob
             merged_values[fkey] = extracted_answer
+            dlg.previous_answers[fkey] = extracted_answer
+            dlg.processed_answers[qid_clean] = str(extracted_answer)
             if not has_dropdown_options:
                 self._citizen_info.setdefault(sid, {})[fkey] = extracted_answer
 
@@ -1606,15 +1843,76 @@ class WorkflowRouter:
         return self._format_section_result(rid, sid, result)
 
     @staticmethod
+    def _localize_pending_question(
+        pending_q: dict[str, Any], lang: str
+    ) -> dict[str, Any]:
+        clean_q = {k: v for k, v in pending_q.items() if k != "raw_options"}
+        if lang not in {"hi", "kn"}:
+            return clean_q
+        fkey = str(clean_q.get("field_key") or "")
+        flbl = str(clean_q.get("label") or fkey)
+        ftype = str(clean_q.get("type") or "text")
+        opts = [str(o) for o in (clean_q.get("quick_replies") or []) if o]
+        clean_q["label"] = localized_field_label(fkey, lang, fallback_label=flbl)
+        clean_q["question"] = format_natural_question(
+            field_key=fkey,
+            label=flbl,
+            field_type=ftype,
+            options=opts,
+            language=lang,
+        )
+        if opts:
+            clean_q["quick_reply_labels"] = {
+                o: localized_option_label(o, lang) for o in opts
+            }
+        return clean_q
+
     def _format_section_result(
-        rid: str, sid: str, result: dict[str, Any]
+        self, rid: str, sid: str, result: dict[str, Any]
     ) -> dict[str, Any]:
         fields = result.get("fields", [])
         filled = result.get("filled_fields", [])
         missing = result.get("missing_fields", [])
+        lang = self._session_languages.get(sid, "en")
         pending_q = result.get("pending_question")
-        if isinstance(pending_q, dict) and "raw_options" in pending_q:
-            pending_q = {k: v for k, v in pending_q.items() if k != "raw_options"}
+        if isinstance(pending_q, dict):
+            pending_q = self._localize_pending_question(pending_q, lang)
+        portal_msg = result.get("portal_message")
+        wf_state = str(result.get("workflow_state") or "")
+        if lang in {"hi", "kn"}:
+            if wf_state == "WAIT_FOR_PORTAL_LOGIN":
+                portal_msg = t("portal_login_required", lang)
+            elif wf_state == "WAIT_FOR_BANK_DETAILS":
+                portal_msg = t("bank_details_required", lang)
+            elif wf_state == "WAIT_FOR_MANUAL_CAPTCHA":
+                portal_msg = t("captcha_required", lang)
+            elif isinstance(pending_q, dict) and pending_q.get("question"):
+                if wf_state == "VALIDATION_ERROR" and isinstance(portal_msg, str):
+                    portal_msg = format_friendly_validation_error(
+                        portal_msg,
+                        field_key=str(pending_q.get("field_key") or ""),
+                        options=pending_q.get("quick_replies") or (),
+                        language=lang,
+                    )
+                else:
+                    portal_msg = str(pending_q["question"])
+        auth_uid = self._session_users.get(sid)
+        if auth_uid:
+            try:
+                profile_store.upsert_application_record(
+                    application_id=f"{auth_uid}:nssap:{sid}",
+                    user_id=auth_uid,
+                    portal_origin="http://localhost:3000",
+                    portal_name="NSSAP Scholarship Portal",
+                    scheme="scholarship",
+                    current_section=str(result.get("section_title") or ""),
+                    completed_sections=list(result.get("completed_sections") or []),
+                    missing_fields=[str(m) for m in missing],
+                    workflow_state=str(result.get("workflow_state") or "IN_PROGRESS"),
+                    status_message=str(result.get("portal_message") or ""),
+                )
+            except Exception:
+                pass
         return _ok(
             rid,
             sid,
@@ -1625,7 +1923,8 @@ class WorkflowRouter:
                 "section_title": result.get("section_title"),
                 "section_index": result.get("section_index"),
                 "previous_section": result.get("previous_section"),
-                "portal_message": result.get("portal_message"),
+                "portal_message": portal_msg,
+                "language": lang,
                 "portal_account_notice": result.get("portal_account_notice"),
                 "pending_question": pending_q,
                 "conflicts": result.get("conflicts", []),
@@ -2225,6 +2524,25 @@ class WorkflowRouter:
             except Exception:
                 pass
 
+        auth_uid = self._session_users.get(sid)
+        if auth_uid and result.get("success"):
+            try:
+                profile_store.upsert_application_record(
+                    application_id=f"{auth_uid}:nssap:{sid}",
+                    user_id=auth_uid,
+                    portal_origin="http://localhost:3000",
+                    portal_name="NSSAP Scholarship Portal",
+                    scheme="scholarship",
+                    current_section="Submitted",
+                    completed_sections=["A", "B", "C", "D", "E", "F", "G", "H", "I"],
+                    missing_fields=[],
+                    workflow_state=str(result.get("workflow_state") or "SUBMISSION_SUCCESS"),
+                    reference_number=result.get("reference_number"),
+                    receipt_id=result.get("receipt_id"),
+                    status_message=str(result.get("portal_message") or "Submitted successfully."),
+                )
+            except Exception:
+                pass
         return _ok(
             rid,
             sid,

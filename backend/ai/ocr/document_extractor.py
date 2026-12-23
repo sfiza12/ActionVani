@@ -658,8 +658,11 @@ class DocumentInformationExtractor:
                         f"Selected category '{clean_hint}' does not match detected document type "
                         f"'{doc_type.value}'. Please verify the document category."
                     )
-        if doc_type == DocumentType.OTHER and is_low_text_visual and not full_text.strip():
-            doc_type = DocumentType.PHOTOGRAPH
+        if doc_type == DocumentType.OTHER and is_low_text_visual:
+            if not full_text.strip():
+                doc_type = DocumentType.SIGNATURE if clean_hint == "signature" else DocumentType.PHOTOGRAPH
+            elif alnum_count <= 12 and len(full_text.strip().splitlines()) <= 2:
+                doc_type = DocumentType.SIGNATURE
 
         secondary_types = tuple(
             dt.value

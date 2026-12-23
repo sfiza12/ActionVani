@@ -111,6 +111,23 @@ class TtsService extends ChangeNotifier {
     };
   }
 
+  String? _lastUnsupportedLanguage;
+  String? get lastUnsupportedLanguage => _lastUnsupportedLanguage;
+
+  Future<bool> isLanguageVoiceAvailable(String languageCode) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'checkLanguageAvailability',
+        <String, dynamic>{'language': languageCode},
+      );
+      return ok == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<bool> speak(String text, {String languageCode = 'en'}) async {
     final clean = text.trim();
     if (_muted || clean.isEmpty) return false;
@@ -122,6 +139,11 @@ class TtsService extends ChangeNotifier {
         'text': clean,
         'language': languageCode,
       });
+      if (ok != true) {
+        _lastUnsupportedLanguage = languageCode;
+      } else {
+        _lastUnsupportedLanguage = null;
+      }
       return ok == true;
     } on PlatformException {
       return false;
@@ -843,6 +865,69 @@ class AuthProfileService {
     );
   }
 
+  Future<Map<String, dynamic>> reprocessDocument({
+    required String authToken,
+    required String documentId,
+  }) async {
+    return _sendJson(
+      method: 'POST',
+      path: '/api/documents/$documentId/reprocess',
+      authToken: authToken,
+    );
+  }
+
+  Future<Map<String, dynamic>> reprocessAllDocuments({
+    required String authToken,
+  }) async {
+    return _sendJson(
+      method: 'POST',
+      path: '/api/documents/reprocess',
+      authToken: authToken,
+    );
+  }
+
+  Future<Map<String, dynamic>> getPortalAccount({
+    required String authToken,
+    String portalOrigin = 'http://localhost:3000',
+  }) async {
+    final encoded = Uri.encodeQueryComponent(portalOrigin);
+    return _sendJson(
+      method: 'GET',
+      path: '/api/portal/account?portal_origin=$encoded',
+      authToken: authToken,
+    );
+  }
+
+  Future<Map<String, dynamic>> linkPortalAccount({
+    required String authToken,
+    required String portalUsername,
+    String portalOrigin = 'http://localhost:3000',
+    String accountLabel = 'NSSAP Applicant Account',
+  }) async {
+    return _sendJson(
+      method: 'POST',
+      path: '/api/portal/account',
+      authToken: authToken,
+      body: <String, dynamic>{
+        'portal_origin': portalOrigin,
+        'portal_username': portalUsername,
+        'account_label': accountLabel,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> unlinkPortalAccount({
+    required String authToken,
+    String portalOrigin = 'http://localhost:3000',
+  }) async {
+    final encoded = Uri.encodeQueryComponent(portalOrigin);
+    return _sendJson(
+      method: 'DELETE',
+      path: '/api/portal/account?portal_origin=$encoded',
+      authToken: authToken,
+    );
+  }
+
   Future<List<int>> downloadDocumentBytes({
     required String authToken,
     required String documentId,
@@ -874,6 +959,91 @@ class AuthProfileService {
       authToken: authToken,
     );
     return VerifiedProfileSummary.fromJson(json);
+  }
+
+  Future<Map<String, dynamic>> updateDocumentCategory({
+    required String authToken,
+    required String documentId,
+    required String category,
+  }) {
+    return _sendJson(
+      method: 'PATCH',
+      path: '/api/documents/$documentId/category',
+      body: {'category': category},
+      authToken: authToken,
+    );
+  }
+
+  Future<VerifiedProfileSummary> updateProfile({
+    required String authToken,
+    String? accountFullName,
+    Map<String, String> fields = const {},
+  }) async {
+    final json = await _sendJson(
+      method: 'PUT',
+      path: '/api/profile',
+      body: {
+        if (accountFullName != null) 'account_full_name': accountFullName,
+        'fields': fields,
+      },
+      authToken: authToken,
+    );
+    final profileJson = json['profile'];
+    if (profileJson is Map<String, dynamic>) {
+      return VerifiedProfileSummary.fromJson(profileJson);
+    }
+    return getProfile(authToken: authToken);
+  }
+
+  Future<List<Map<String, dynamic>>> listApplications({
+    required String authToken,
+  }) async {
+    final json = await _getJson('/api/applications', authToken: authToken);
+    final raw = json['applications'];
+    if (raw is List) {
+      return raw.whereType<Map<String, dynamic>>().toList(growable: false);
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> listPortalReceipts({
+    required String authToken,
+  }) async {
+    final json = await _getJson('/api/portal-receipts', authToken: authToken);
+    final raw = json['receipts'];
+    if (raw is List) {
+      return raw.whereType<Map<String, dynamic>>().toList(growable: false);
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<File> downloadPortalReceiptPdf({
+    required String authToken,
+    required String receiptId,
+  }) async {
+    final client = _clientFactory();
+    try {
+      final uri = Uri.parse(
+        '$_httpBaseUrl/api/portal-receipts/$receiptId/download',
+      );
+      final req = await client.getUrl(uri);
+      req.headers.set('Authorization', 'Bearer $authToken');
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) {
+        throw StateError('Receipt download failed (${resp.statusCode}).');
+      }
+      final bytes = await resp.fold<List<int>>(
+        <int>[],
+        (acc, chunk) => acc..addAll(chunk),
+      );
+      final out = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}${receiptId}_acknowledgement.pdf',
+      );
+      await out.writeAsBytes(bytes, flush: true);
+      return out;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<Map<String, dynamic>> _getJson(

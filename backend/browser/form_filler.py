@@ -166,6 +166,7 @@ class FormFiller:
                 elif field_type in {"text", "date", "number", "email", "tel"} or tag == "textarea":
                     text_value = str(value).strip() if field_type in {"number", "email", "tel"} else str(value)
                     if field_type == "number":
+                        text_value = re.sub(r"^(?:₹|rs\.?|inr)\s*", "", text_value, flags=re.IGNORECASE).replace(",", "").rstrip("% ").strip()
                         try:
                             num_val = float(text_value)
                         except ValueError:

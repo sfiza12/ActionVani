@@ -34,21 +34,67 @@ const List<Receipt> demoReceipts = [
   ),
 ];
 
-class ReceiptsScreen extends StatelessWidget {
+class ReceiptsScreen extends StatefulWidget {
   const ReceiptsScreen({
     super.key,
     this.receipts = demoReceipts,
     this.workflowController,
+    this.authToken,
+    this.authProfileService,
   });
 
   final List<Receipt> receipts;
   final WorkflowController? workflowController;
+  final String? authToken;
+  final AuthProfileService? authProfileService;
 
+  @override
+  State<ReceiptsScreen> createState() => _ReceiptsScreenState();
+}
+
+class _ReceiptsScreenState extends State<ReceiptsScreen> {
   static const Color navy = Color(0xFF34495E);
   static const Color dustyBlue = Color(0xFF66869A);
   static const Color background = Color(0xFFEFF2F2);
   static const Color secondaryText = Color(0xFF5F6B7A);
   static const Color border = Color(0xFFD8DEE3);
+
+  List<Map<String, dynamic>> _backendReceipts = const <Map<String, dynamic>>[];
+  bool _loading = false;
+  String? _downloadingId;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.authToken != null && widget.authToken!.isNotEmpty) {
+      _loadBackendReceipts();
+    }
+  }
+
+  Future<void> _loadBackendReceipts() async {
+    final token = widget.authToken;
+    if (token == null || token.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final svc = widget.authProfileService ?? AuthProfileService();
+      final list = await svc.listPortalReceipts(authToken: token);
+      if (!mounted) return;
+      setState(() {
+        _backendReceipts = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '');
+        _loading = false;
+      });
+    }
+  }
 
   void _showMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -58,9 +104,9 @@ class ReceiptsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wf = workflowController;
+    final wf = widget.workflowController;
     if (wf == null) {
-      return _buildScaffold(context, receipts, liveRecords: const []);
+      return _buildScaffold(context, widget.receipts, liveRecords: const []);
     }
     return AnimatedBuilder(
       animation: wf,
@@ -76,8 +122,11 @@ class ReceiptsScreen extends StatelessWidget {
     List<Receipt> staticReceipts, {
     required List<ReceiptRecord> liveRecords,
   }) {
-    final isLive = workflowController != null;
-    final hasItems = isLive ? liveRecords.isNotEmpty : staticReceipts.isNotEmpty;
+    final isLive = widget.workflowController != null ||
+        (widget.authToken != null && widget.authToken!.isNotEmpty);
+    final hasItems = isLive
+        ? (liveRecords.isNotEmpty || _backendReceipts.isNotEmpty)
+        : staticReceipts.isNotEmpty;
 
     return Scaffold(
       backgroundColor: background,
@@ -89,12 +138,26 @@ class ReceiptsScreen extends StatelessWidget {
           'My Receipts',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
+        actions: [
+          if (widget.authToken != null && widget.authToken!.isNotEmpty)
+            IconButton(
+              onPressed: _loading ? null : _loadBackendReceipts,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh Receipts',
+            ),
+        ],
       ),
-      body: !hasItems
-          ? _buildEmptyState()
-          : ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : !hasItems
+              ? _buildEmptyState(isLive: isLive)
+              : ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    if (_error != null) ...[
+                      Text(_error!, style: const TextStyle(color: Color(0xFFB3261E))),
+                      const SizedBox(height: 12),
+                    ],
                 const Text(
                   'Your application receipts',
                   style: TextStyle(
@@ -151,17 +214,88 @@ class ReceiptsScreen extends StatelessWidget {
                   ...staticReceipts.map(
                     (receipt) => _buildReceiptCard(context, receipt),
                   ),
-                ] else
+                ] else ...[
+                  for (final rec in _backendReceipts)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (rec['reference_number'] ?? rec['receipt_id'] ?? 'Acknowledgement').toString(),
+                            style: const TextStyle(
+                              color: navy,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Portal: ${(rec['portal_name'] ?? 'NSSAP').toString()} • Status: ${(rec['portal_status'] ?? 'Submitted').toString()}',
+                            style: const TextStyle(color: secondaryText, fontSize: 13),
+                          ),
+                          if ((rec['created_at'] ?? '').toString().isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Submitted: ${rec['created_at']}',
+                              style: const TextStyle(color: secondaryText, fontSize: 12),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: (_downloadingId != null || widget.authToken == null)
+                                  ? null
+                                  : () async {
+                                      final rid = (rec['receipt_id'] ?? '').toString();
+                                      if (rid.isEmpty) return;
+                                      setState(() => _downloadingId = rid);
+                                      try {
+                                        final svc = widget.authProfileService ?? AuthProfileService();
+                                        final file = await svc.downloadPortalReceiptPdf(
+                                          authToken: widget.authToken!,
+                                          receiptId: rid,
+                                        );
+                                        if (!context.mounted) return;
+                                        _showMessage(context, 'Downloaded PDF receipt to ${file.path}');
+                                      } catch (e) {
+                                        if (!context.mounted) return;
+                                        _showMessage(context, 'Download failed: $e');
+                                      } finally {
+                                        if (mounted) setState(() => _downloadingId = null);
+                                      }
+                                    },
+                              icon: _downloadingId == rec['receipt_id']
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    )
+                                  : const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                              label: const Text('Download PDF Acknowledgement'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ...liveRecords.map(
                     (record) => _buildLiveReceiptCard(context, record),
                   ),
+                ],
               ],
             ),
     );
   }
 
   Widget _buildLiveReceiptCard(BuildContext context, ReceiptRecord record) {
-    final wf = workflowController!;
+    final wf = widget.workflowController!;
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(18),
@@ -406,7 +540,7 @@ class ReceiptsScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState({required bool isLive}) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(30),
@@ -441,22 +575,24 @@ class ReceiptsScreen extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(color: secondaryText, fontSize: 14, height: 1.6),
             ),
-            const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF4DF),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: const Text(
-                'Submission feature not connected',
-                style: TextStyle(
-                  color: Color(0xFF795400),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+            if (!isLive) ...[
+              const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF4DF),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Text(
+                  'Submission feature not connected',
+                  style: TextStyle(
+                    color: Color(0xFF795400),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),

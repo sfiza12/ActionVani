@@ -116,6 +116,7 @@ def _run_bilingual_fallback_if_beneficial(
     en_text_blocks: "List[Dict[str, Any]]",
     en_avg_confidence: Optional[float],
     conf_threshold: float,
+    preferred_fallback_lang: Optional[str] = None,
 ) -> "Optional[tuple]":
     """
     Attempt a bilingual Hindi-English OCR pass when the English result is
@@ -142,22 +143,30 @@ def _run_bilingual_fallback_if_beneficial(
         logger.debug("Bilingual fallback skipped: English OCR result is sufficiently reliable.")
         return None
 
-    # Check whether Hindi-English weights are locally available (no downloads)
-    if not ocr_model_manager._are_weights_present(_BILINGUAL_FALLBACK_LANG):
+    fallback_lang = (
+        preferred_fallback_lang
+        if preferred_fallback_lang in {"hi", "kn"}
+        else _BILINGUAL_FALLBACK_LANG
+    )
+
+    # Check whether bilingual weights are locally available (no downloads)
+    if not ocr_model_manager._are_weights_present(fallback_lang):
         logger.debug(
-            "Bilingual fallback skipped: Hindi-English weights not present locally."
+            "Bilingual fallback skipped: %s weights not present locally.",
+            fallback_lang,
         )
         return None
 
     logger.info(
         "English OCR produced weak result (doc_type=%s, conf=%s). "
-        "Attempting Hindi-English bilingual fallback.",
+        "Attempting %s-en bilingual fallback.",
         en_extraction.document_type,
         en_avg_confidence,
+        fallback_lang,
     )
 
     try:
-        bi_ocr_res = run_ocr(image=image_array, language_hint=_BILINGUAL_FALLBACK_LANG)
+        bi_ocr_res = run_ocr(image=image_array, language_hint=fallback_lang)
     except Exception as exc:
         logger.warning(
             "Bilingual OCR fallback failed (%s: %s). Retaining English result.",
@@ -221,6 +230,7 @@ def extract_document_information(
     document_path: str,
     *,
     category_hint: Optional[str] = None,
+    language_hint: Optional[str] = None,
 ) -> dict:
     """
     Public integration entrypoint for document OCR and structured information extraction.
@@ -282,7 +292,9 @@ def extract_document_information(
     aggregated_blocks: List[Dict[str, Any]] = []
     visual_confidences: List[float] = []
     truncation_notice: Optional[str] = None
-    default_lang = ai_config.default_language or "en"
+    default_lang = (language_hint or ai_config.default_language or "en").strip().lower()
+    if default_lang not in {"en", "hi", "kn"}:
+        default_lang = "en"
 
     # Resolve confidence threshold before the try block so it is available
     # in the bilingual fallback helper inside the image branch.

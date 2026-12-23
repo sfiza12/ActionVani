@@ -159,6 +159,7 @@ void main() {
         find.text('Conflicting Document Values Detected'),
         findsOneWidget,
       );
+      await tester.scrollUntilVisible(find.text('id_card.png'), 200);
       expect(find.text('id_card.png'), findsOneWidget);
 
       final verifyButton = find.text('Approve & Verify');
@@ -406,6 +407,11 @@ void main() {
 
       // income.pdf fails on first attempt while the other 3 succeed.
       expect(fakeAuth.uploadedFilenames.length, 3);
+      await tester.scrollUntilVisible(
+        find.text('Selected Documents (1)'),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Selected Documents (1)'), findsOneWidget);
       expect(find.byIcon(Icons.refresh), findsAtLeastNWidgets(2));
 

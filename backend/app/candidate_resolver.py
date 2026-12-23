@@ -12,6 +12,11 @@ import re
 from typing import Any
 
 from app.profile_store import profile_store
+from app.semantic_decomposer import (
+    decompose_address as _semantic_decompose_address,
+    derive_admission_year,
+    normalize_course_year_to_semester,
+)
 from app.sensitive_data import is_sensitive_field_identifier
 
 
@@ -268,6 +273,8 @@ def build_section_candidate_values(
                     {"field": target_key, "document_id": doc_id, "document_type": doc_type}
                 )
                 return
+            if target_key in session_values and str(session_values.get(target_key) or "").strip():
+                return
             if target_key in level_values:
                 prev_val, prev_id, prev_name = level_values[target_key]
                 same_val = str(prev_val).strip().casefold() == str(val).strip().casefold()
@@ -408,7 +415,73 @@ def build_section_candidate_values(
         if context == "address":
             addr_meta = profile_fields.get("address")
             if isinstance(addr_meta, dict) and addr_meta.get("verified") and not addr_meta.get("conflict"):
-                for part_k, part_v in decompose_address(str(addr_meta.get("value") or "")).items():
-                    result.resolved_values.setdefault(part_k, part_v)
+                name_meta = profile_fields.get("full_name")
+                applicant_name = str(name_meta.get("value") or "") if isinstance(name_meta, dict) else None
+                parts = _semantic_decompose_address(
+                    str(addr_meta.get("value") or ""),
+                    applicant_name=applicant_name,
+                )
+                addr_target_map = {
+                    "house_number": ("commHouseNumber", "house_number"),
+                    "street": ("commStreet", "street"),
+                    "city": ("commVillageCity", "city"),
+                    "district": ("commDistrict", "district"),
+                    "state": ("commState", "state"),
+                    "pin_code": ("commPinCode", "pin_code"),
+                }
+                for sk, (nssap_k, gen_k) in addr_target_map.items():
+                    if parts.get(sk):
+                        result.resolved_values.setdefault(nssap_k, parts[sk])
+                        result.resolved_values.setdefault(gen_k, parts[sk])
+                # Also supply email from authenticated user record if available
+                with profile_store._connect() as conn:
+                    urow = conn.execute(
+                        "SELECT email FROM users WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchone()
+                    if urow and urow["email"]:
+                        result.resolved_values.setdefault("contactEmail", str(urow["email"]))
+
+        if context == "family":
+            for src_k, dst_k in (
+                ("father_name", "familyFatherName"),
+                ("mother_name", "familyMotherName"),
+                ("annual_income", "totalAnnualFamilyIncome"),
+                ("certificate_number", "incomeCertificateNumber"),
+                ("issuing_authority", "issuingAuthority"),
+                ("date_of_issue", "issueDate"),
+            ):
+                m = profile_fields.get(src_k)
+                if isinstance(m, dict) and m.get("verified") and not m.get("conflict") and m.get("value"):
+                    val = str(m["value"]).strip()
+                    if src_k == "date_of_issue":
+                        val = _normalize_canonical_date(val) or val
+                    result.resolved_values.setdefault(dst_k, val)
+
+    if context == "current_education":
+        # Only populate semester and admission year from explicitly supported fields
+        # (never infer Semester 1 from "Ist Year" or admissionYear from "2024-2025").
+        sem_meta = (
+            profile_fields.get("current_semester")
+            or profile_fields.get("semester")
+            or profile_fields.get("current_education_semester")
+        )
+        if isinstance(sem_meta, dict) and sem_meta.get("verified") and not sem_meta.get("conflict") and sem_meta.get("value"):
+            result.resolved_values.setdefault("currentSemester", str(sem_meta["value"]).strip())
+        adm_meta = (
+            profile_fields.get("admission_year")
+            or profile_fields.get("year_of_admission")
+            or profile_fields.get("current_education_admission_year")
+        )
+        if isinstance(adm_meta, dict) and adm_meta.get("verified") and not adm_meta.get("conflict") and adm_meta.get("value"):
+            result.resolved_values.setdefault("admissionYear", str(adm_meta["value"]).strip())
+        # Derive institution state/district from verified address if not explicitly set
+        addr_meta = profile_fields.get("address")
+        if isinstance(addr_meta, dict) and addr_meta.get("verified") and addr_meta.get("value"):
+            parts = _semantic_decompose_address(str(addr_meta["value"]))
+            if parts.get("state"):
+                result.resolved_values.setdefault("institutionState", parts["state"])
+            if parts.get("city"):
+                result.resolved_values.setdefault("institutionDistrict", parts["city"])
 
     return result

@@ -61,14 +61,37 @@ class MainActivity : FlutterFragmentActivity() {
                             "kn" -> Locale("kn", "IN")
                             else -> Locale("en", "IN")
                         }
-                        tts?.language = locale
-                        val code = tts?.speak(
-                            text,
-                            TextToSpeech.QUEUE_FLUSH,
-                            null,
-                            "actionvani_utterance"
+                        val langResult = tts?.setLanguage(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                            langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                        ) {
+                            result.success(false)
+                        } else {
+                            val code = tts?.speak(
+                                text,
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                "actionvani_utterance"
+                            )
+                            result.success(code == TextToSpeech.SUCCESS)
+                        }
+                    }
+                }
+                "checkLanguageAvailability" -> {
+                    val lang = call.argument<String>("language") ?: "en"
+                    if (!ttsReady) {
+                        result.success(false)
+                    } else {
+                        val locale = when (lang) {
+                            "hi" -> Locale("hi", "IN")
+                            "kn" -> Locale("kn", "IN")
+                            else -> Locale("en", "IN")
+                        }
+                        val avail = tts?.isLanguageAvailable(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                        result.success(
+                            avail != TextToSpeech.LANG_MISSING_DATA &&
+                                avail != TextToSpeech.LANG_NOT_SUPPORTED
                         )
-                        result.success(code == TextToSpeech.SUCCESS)
                     }
                 }
                 "stop" -> {

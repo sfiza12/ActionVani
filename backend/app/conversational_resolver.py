@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Mapping, Sequence
 
+from app.i18n import localized_field_label, localized_option_label, normalize_language, t
+
 
 @dataclass(frozen=True)
 class OptionResolution:
@@ -206,11 +208,20 @@ def format_natural_question(
     label: str,
     field_type: str,
     options: Sequence[str] = (),
+    language: str = "en",
 ) -> str:
     """Convert a DOM field into a friendly conversational question."""
+    lang = normalize_language(language)
     key_low = field_key.strip().casefold()
     clean_lbl = clean_field_label(label)
     opt_list = [o for o in options if o and not o.startswith("--")]
+
+    if lang in {"hi", "kn"}:
+        loc_lbl = localized_field_label(field_key, lang, fallback_label=clean_lbl)
+        if 2 <= len(opt_list) <= 6:
+            loc_opts = [localized_option_label(o, lang) for o in opt_list]
+            return t("ask_question_options", lang, label=loc_lbl, options=", ".join(loc_opts))
+        return t("ask_question", lang, label=loc_lbl)
 
     prompts = {
         "gender": "Could you please tell me your gender?",
@@ -244,14 +255,21 @@ def format_field_acknowledgement(
     label: str,
     value: Any,
     field_key: str = "",
+    language: str = "en",
 ) -> str:
     """Generate a concise, friendly confirmation after Playwright verifies the update."""
+    lang = normalize_language(language)
     clean_lbl = clean_field_label(label).lower()
     key_low = field_key.strip().casefold()
     val_str = str(value).strip()
     if "income" in key_low and val_str.isdigit():
-        formatted = f"₹{int(val_str):,}"
-        return f"I've entered your {clean_lbl} as {formatted}."
+        val_str = f"₹{int(val_str):,}"
+    if lang in {"hi", "kn"}:
+        loc_lbl = localized_field_label(field_key, lang, fallback_label=clean_lbl)
+        loc_val = localized_option_label(val_str, lang)
+        return t("ack_value", lang, label=loc_lbl, value=loc_val)
+    if "income" in key_low and val_str.startswith("₹"):
+        return f"I've entered your {clean_lbl} as {val_str}."
     return f"Got it, I've updated your {clean_lbl} to {val_str}."
 
 
@@ -260,7 +278,17 @@ def format_friendly_validation_error(
     *,
     field_key: str = "",
     options: Sequence[str] = (),
+    language: str = "en",
 ) -> str:
+    lang = normalize_language(language)
+    if lang in {"hi", "kn"}:
+        loc_lbl = localized_field_label(field_key, lang, fallback_label=field_key)
+        opt_list = [o for o in options if o and not o.startswith("--")]
+        if ("unsupported" in raw_message.lower() or "option" in raw_message.lower()) and 2 <= len(opt_list) <= 6:
+            loc_opts = [localized_option_label(o, lang) for o in opt_list]
+            return t("ask_question_options", lang, label=loc_lbl, options=", ".join(loc_opts))
+        hint = "कृपया सही मान दोबारा बताएं।" if lang == "hi" else "ದಯವಿಟ್ಟು ಸರಿಯಾದ ಮೌಲ್ಯವನ್ನು ಮತ್ತೆ ತಿಳಿಸಿ."
+        return t("validation_error", lang, label=loc_lbl, hint=hint)
     low = f"{field_key} {raw_message}".casefold()
     if "pin" in low and ("6-digit" in low or "six" in low or "pincode" in low):
         return "The PIN code needs to contain six digits. Could you please tell me the correct PIN code?"

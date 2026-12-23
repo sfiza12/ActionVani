@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 import 'database/app_database.dart';
 import 'database/session_dao.dart';
 import 'services/backend_config.dart';
+import 'services/language_service.dart';
 import 'services/media_services.dart';
 import 'services/security/biometric_service.dart';
 import 'services/security/credential_vault.dart';
 import 'services/session_service.dart';
 import 'ui/screens/auth_screen.dart';
+import 'ui/theme/app_theme.dart';
 
 /// Explicit CredentialVault keys managed by the local security UI.
 const String kBiometricEnabledVaultKey = 'actionvani.biometric_enabled';
@@ -35,18 +37,22 @@ class ActionVaniSessionScope extends InheritedWidget {
     required SessionService Function() sessionServiceResolver,
     CredentialVault Function()? credentialVaultResolver,
     BiometricService Function()? biometricServiceResolver,
+    LanguagePreferencesService Function()? languageServiceResolver,
     required super.child,
   }) : _sessionServiceResolver = sessionServiceResolver,
        _credentialVaultResolver = credentialVaultResolver,
-       _biometricServiceResolver = biometricServiceResolver;
+       _biometricServiceResolver = biometricServiceResolver,
+       _languageServiceResolver = languageServiceResolver;
 
   final SessionService Function() _sessionServiceResolver;
   final CredentialVault Function()? _credentialVaultResolver;
   final BiometricService Function()? _biometricServiceResolver;
+  final LanguagePreferencesService Function()? _languageServiceResolver;
 
   SessionService get sessionService => _sessionServiceResolver();
   CredentialVault? get credentialVault => _credentialVaultResolver?.call();
   BiometricService? get biometricService => _biometricServiceResolver?.call();
+  LanguagePreferencesService? get languageService => _languageServiceResolver?.call();
 
   static SessionService? maybeOf(BuildContext context) {
     return context
@@ -64,6 +70,12 @@ class ActionVaniSessionScope extends InheritedWidget {
     return context
         .dependOnInheritedWidgetOfExactType<ActionVaniSessionScope>()
         ?.biometricService;
+  }
+
+  static LanguagePreferencesService? maybeLanguageServiceOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<ActionVaniSessionScope>()
+        ?.languageService;
   }
 
   @override
@@ -94,12 +106,21 @@ class _ActionVaniAppState extends State<ActionVaniApp> {
   SessionService? _sessionService;
   CredentialVault? _credentialVault;
   BiometricService? _biometricService;
+  LanguagePreferencesService? _languageService;
   bool _ownsSessionService = false;
 
   @override
   void initState() {
     super.initState();
-    unawaited(BackendConfig.loadSavedUrl(_resolveOrCreateCredentialVault()));
+    final vault = _resolveOrCreateCredentialVault();
+    unawaited(BackendConfig.loadSavedUrl(vault));
+    unawaited(_resolveOrCreateLanguageService().load());
+  }
+
+  LanguagePreferencesService _resolveOrCreateLanguageService() {
+    return _languageService ??= LanguagePreferencesService(
+      vault: _resolveOrCreateCredentialVault(),
+    );
   }
 
   SessionService _resolveOrCreateSessionService() {
@@ -140,18 +161,21 @@ class _ActionVaniAppState extends State<ActionVaniApp> {
 
   @override
   Widget build(BuildContext context) {
+    final langSvc = _resolveOrCreateLanguageService();
     return ActionVaniSessionScope(
       sessionServiceResolver: _resolveOrCreateSessionService,
       credentialVaultResolver: _resolveOrCreateCredentialVault,
       biometricServiceResolver: _resolveOrCreateBiometricService,
-      child: MaterialApp(
-        title: 'ActionVani',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF66869A)),
+      languageServiceResolver: _resolveOrCreateLanguageService,
+      child: AnimatedBuilder(
+        animation: langSvc,
+        builder: (context, _) => MaterialApp(
+          title: 'ActionVani',
+          debugShowCheckedModeBanner: false,
+          locale: Locale(langSvc.code, 'IN'),
+          theme: AppTheme.lightTheme,
+          home: LoginScreen(authProfileService: AuthProfileService()),
         ),
-        home: LoginScreen(authProfileService: AuthProfileService()),
       ),
     );
   }

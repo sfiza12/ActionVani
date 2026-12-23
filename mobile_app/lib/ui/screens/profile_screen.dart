@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../main.dart';
+import '../../services/language_service.dart';
 import '../../services/media_services.dart';
 import '../../services/security/biometric_service.dart';
 import '../../services/security/credential_vault.dart';
 import '../widgets/backend_connection_card.dart';
+import 'personal_info_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
@@ -44,6 +46,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _initializedSecurity = false;
   VerifiedProfileSummary? _verifiedProfile;
   bool _loadingProfile = false;
+  String? _linkedPortalUsername;
+  bool _portalBusy = false;
 
   BiometricService? get _biometricService =>
       widget.biometricService ??
@@ -70,9 +74,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       final service = widget.authProfileService ?? AuthProfileService();
       final summary = await service.getProfile(authToken: token);
+      String? portalUser;
+      try {
+        final portalRes = await service.getPortalAccount(authToken: token);
+        final acct = portalRes['account'];
+        if (portalRes['linked'] == true && acct is Map<String, dynamic>) {
+          portalUser = acct['portal_username'] as String?;
+        }
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _verifiedProfile = summary;
+        _linkedPortalUsername = portalUser;
         _loadingProfile = false;
       });
     } catch (_) {
@@ -468,20 +481,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
             _settingsCard(
               icon: Icons.person_outline_rounded,
               title: 'Personal information',
-              subtitle: 'View your profile details',
-              onTap: () => _showInfo(
-                context,
-                'Personal information',
-                'Profile editing will be connected when account '
-                    'services are integrated.',
-              ),
+              subtitle: widget.authToken != null && widget.authToken!.isNotEmpty
+                  ? 'View and edit your applicant details'
+                  : 'Sign in to edit personal information',
+              onTap: () {
+                final token = widget.authToken;
+                if (token != null && token.isNotEmpty) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PersonalInfoScreen(
+                        authToken: token,
+                        userName: widget.userName,
+                        email: widget.email,
+                        authProfileService: widget.authProfileService,
+                      ),
+                    ),
+                  ).then((_) => _loadVerifiedProfile());
+                } else {
+                  _showInfo(
+                    context,
+                    'Personal information',
+                    'Sign in with your ActionVani account to view and edit personal information.',
+                  );
+                }
+              },
             ),
 
-            _settingsCard(
-              icon: Icons.language_rounded,
-              title: 'Language',
-              subtitle: 'English',
-              onTap: () => _showLanguageDialog(context),
+            Builder(
+              builder: (context) {
+                final langSvc = ActionVaniSessionScope.maybeLanguageServiceOf(context);
+                return _settingsCard(
+                  icon: Icons.language_rounded,
+                  title: 'Language',
+                  subtitle: langSvc?.displayName ?? 'English',
+                  onTap: () => _showLanguageDialog(context),
+                );
+              },
             ),
 
             const SizedBox(height: 26),
@@ -582,6 +618,78 @@ class _ProfileScreenState extends State<ProfileScreen> {
               onTap: _confirmClearCredentials,
             ),
 
+            const SizedBox(height: 20),
+            _buildSectionTitle('Scholarship Portal Account'),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: border),
+              ),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: _linkedPortalUsername != null
+                      ? const Color(0xFFE6F4EA)
+                      : const Color(0xFFF1F4F9),
+                  child: Icon(
+                    _linkedPortalUsername != null
+                        ? Icons.link_rounded
+                        : Icons.link_off_rounded,
+                    color: _linkedPortalUsername != null
+                        ? const Color(0xFF137333)
+                        : navy,
+                  ),
+                ),
+                title: Text(
+                  _linkedPortalUsername != null
+                      ? 'Connected: $_linkedPortalUsername'
+                      : 'Not connected to NSSAP',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: navy,
+                  ),
+                ),
+                subtitle: Text(
+                  _linkedPortalUsername != null
+                      ? 'Your ActionVani account is linked to this NSSAP username.'
+                      : 'Sign in or create an NSSAP account during scholarship workflow.',
+                ),
+                trailing: (_linkedPortalUsername != null &&
+                        widget.authToken != null &&
+                        !_portalBusy)
+                    ? TextButton(
+                        onPressed: () async {
+                          setState(() => _portalBusy = true);
+                          try {
+                            final svc =
+                                widget.authProfileService ?? AuthProfileService();
+                            await svc.unlinkPortalAccount(
+                              authToken: widget.authToken!,
+                            );
+                            if (mounted) {
+                              setState(() => _linkedPortalUsername = null);
+                              _showSnack('Portal account disconnected.');
+                            }
+                          } catch (_) {
+                            _showSnack('Could not disconnect portal account.');
+                          } finally {
+                            if (mounted) setState(() => _portalBusy = false);
+                          }
+                        },
+                        child: const Text('Disconnect'),
+                      )
+                    : (widget.authToken != null && widget.authToken!.isNotEmpty
+                        ? TextButton(
+                            onPressed: _portalBusy
+                                ? null
+                                : () => _showLinkPortalDialog(context),
+                            child: const Text('Connect'),
+                          )
+                        : null),
+              ),
+            ),
+
             const SizedBox(height: 26),
 
             _buildSectionTitle('Backend Connection'),
@@ -620,13 +728,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
             _settingsCard(
               icon: Icons.shield_outlined,
               title: 'Privacy & security',
-              subtitle: 'Your information matters',
+              subtitle: 'Encrypted local storage and explicit consent',
               onTap: () => _showInfo(
                 context,
                 'Privacy & security',
-                'This version is a frontend demo. Do not enter '
-                    'real passwords, OTPs, government ID numbers, '
-                    'or other sensitive information.',
+                'ActionVani stores session tokens in encrypted device storage, '
+                    'requires explicit user consent before portal submission, '
+                    'and protects banking and authentication credentials.',
               ),
             ),
 
@@ -703,7 +811,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
             const Center(
               child: Text(
-                'ActionVani • Demo Version',
+                'ActionVani • Citizen Assistant',
                 style: TextStyle(color: secondaryText, fontSize: 12),
               ),
             ),
@@ -780,22 +888,120 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  void _showLanguageDialog(BuildContext context) {
-    showDialog<void>(
+  Future<void> _showLinkPortalDialog(BuildContext context) async {
+    final token = widget.authToken;
+    if (token == null || token.isEmpty) return;
+    final ctrl = TextEditingController();
+    final username = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Choose language'),
-        content: const Text(
-          'Language selection will be connected to app settings '
-          'in a future update.',
+      builder: (ctx) => AlertDialog(
+        title: const Text('Connect NSSAP Portal Account'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Enter your NSSAP portal username to associate it with your ActionVani account. Your portal password is never stored.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                labelText: 'NSSAP Portal Username',
+                hintText: 'e.g. priya.sharma',
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Connect'),
           ),
         ],
+      ),
+    );
+    ctrl.dispose();
+    if (username == null || username.isEmpty || !mounted) return;
+    setState(() => _portalBusy = true);
+    try {
+      final service = widget.authProfileService ?? AuthProfileService();
+      await service.linkPortalAccount(
+        authToken: token,
+        portalUsername: username,
+      );
+      if (!mounted) return;
+      setState(() {
+        _linkedPortalUsername = username;
+        _portalBusy = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _portalBusy = false);
+      _showInfo(context, 'Portal Connection Failed', 'Could not connect NSSAP portal account.');
+    }
+  }
+
+  void _showLanguageDialog(BuildContext context) {
+    final langSvc = ActionVaniSessionScope.maybeLanguageServiceOf(context);
+    AppLanguage selected = langSvc?.current ?? AppLanguage.english;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Choose preferred language'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Configures speech recognition, voice replies, and backend request language. Full UI translation is scheduled for Phase 6.',
+                style: TextStyle(fontSize: 12, color: secondaryText),
+              ),
+              const SizedBox(height: 8),
+              RadioGroup<AppLanguage>(
+                groupValue: selected,
+                onChanged: (v) {
+                  if (v != null) setDialogState(() => selected = v);
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final lang in AppLanguage.values)
+                      RadioListTile<AppLanguage>(
+                        dense: true,
+                        title: Text(lang.displayName),
+                        value: lang,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                await langSvc?.setLanguage(selected);
+                if (!dialogContext.mounted) return;
+                Navigator.pop(dialogContext);
+                if (mounted) {
+                  setState(() {});
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
       ),
     );
   }

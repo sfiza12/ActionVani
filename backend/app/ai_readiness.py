@@ -63,6 +63,24 @@ def check_ai_readiness() -> dict[str, Any]:
         else ("partial_cache" if (whisper_en_cached or whisper_kn_cached) else "download_required")
     )
 
+    # 4. Ollama local conversational LLM status (distinguishes cached/reachable vs live inference)
+    import os
+    import requests
+    from app.conversational_reasoner import conversational_reasoner
+
+    ollama_url = os.environ.get("ACTIONVANI_OLLAMA_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+    ollama_model = os.environ.get("ACTIONVANI_OLLAMA_MODEL", "llama3:latest").strip()
+    ollama_reachable = False
+    model_installed = False
+    try:
+        resp = requests.get(f"{ollama_url}/api/tags", timeout=1.5)
+        if resp.status_code == 200:
+            ollama_reachable = True
+            names = [m.get("name", "") for m in resp.json().get("models", []) if isinstance(m, dict)]
+            model_installed = ollama_model in names or any(n.split(":")[0] == ollama_model.split(":")[0] for n in names)
+    except Exception:
+        pass
+
     return {
         "backend_server": "ready",
         "models": {
@@ -83,6 +101,17 @@ def check_ai_readiness() -> dict[str, Any]:
                 "kannada_model_id": "vasista22/whisper-kannada-medium",
                 "primary_cached": whisper_en_cached,
                 "kannada_cached": whisper_kn_cached,
+            },
+            "conversational_llm": {
+                "status": "ready" if (ollama_reachable and model_installed) else "unavailable",
+                "provider": "ollama",
+                "model_id": ollama_model,
+                "ollama_reachable": ollama_reachable,
+                "model_installed": model_installed,
+                "conversational_llm_enabled": conversational_reasoner.is_llm_enabled(),
+                "last_inference_succeeded": conversational_reasoner.last_llm_inference_ok,
+                "last_inference_latency_ms": conversational_reasoner.last_llm_latency_ms,
+                "last_inference_error": conversational_reasoner.last_llm_error,
             },
         },
     }

@@ -9,6 +9,7 @@ import 'home_screen.dart';
 import 'receipts_screen.dart';
 import 'application_status_screen.dart';
 import 'profile_screen.dart';
+import '../../l10n/app_strings.dart';
 import '../../main.dart';
 import '../../services/media_services.dart';
 import '../../services/security/credential_vault.dart';
@@ -73,6 +74,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           MaterialPageRoute(
             builder: (context) => ReceiptsScreen(
               workflowController: _workflowController,
+              authToken: widget.authToken,
+              authProfileService: widget.authProfileService,
             ),
           ),
         );
@@ -115,9 +118,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         },
       )
     else
-      ReceiptsScreen(workflowController: _workflowController),
+      ReceiptsScreen(
+        workflowController: _workflowController,
+        authToken: widget.authToken,
+        authProfileService: widget.authProfileService,
+      ),
 
-    ApplicationStatusScreen(workflowController: _workflowController),
+    ApplicationStatusScreen(
+      workflowController: _workflowController,
+      authToken: widget.authToken,
+      authProfileService: widget.authProfileService,
+    ),
 
     ProfileScreen(
       userName: widget.userName ?? 'Demo User',
@@ -271,26 +282,26 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         },
         backgroundColor: Colors.white,
         indicatorColor: const Color(0xFFA9C1CC),
-        destinations: const [
+        destinations: [
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline_rounded),
-            selectedIcon: Icon(Icons.chat_bubble_rounded),
-            label: 'Chat',
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            selectedIcon: const Icon(Icons.chat_bubble_rounded),
+            label: AppStrings.of(context).navChat,
           ),
           NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder_rounded),
-            label: 'Documents',
+            icon: const Icon(Icons.folder_outlined),
+            selectedIcon: const Icon(Icons.folder_rounded),
+            label: AppStrings.of(context).navDocuments,
           ),
           NavigationDestination(
-            icon: Icon(Icons.track_changes_outlined),
-            selectedIcon: Icon(Icons.track_changes_rounded),
-            label: 'Activity',
+            icon: const Icon(Icons.track_changes_outlined),
+            selectedIcon: const Icon(Icons.track_changes_rounded),
+            label: AppStrings.of(context).navActivity,
           ),
           NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: 'Profile',
+            icon: const Icon(Icons.person_outline_rounded),
+            selectedIcon: const Icon(Icons.person_rounded),
+            label: AppStrings.of(context).navProfile,
           ),
         ],
       ),

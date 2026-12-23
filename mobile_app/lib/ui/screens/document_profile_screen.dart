@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../services/media_services.dart';
+import '../theme/app_theme.dart';
+import '../widgets/shared_components.dart';
 
 class DocumentProfileScreen extends StatefulWidget {
   const DocumentProfileScreen({
@@ -114,7 +116,7 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = e.toString();
+        _errorMessage = _friendlyError(e);
       });
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -238,6 +240,201 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
     }
   }
 
+  Future<void> _reprocessDocument(UploadedDocumentRecord doc) async {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
+    try {
+      final res = await _profileService.reprocessDocument(
+        authToken: widget.authToken,
+        documentId: doc.documentId,
+      );
+      await _refreshProfile();
+      if (!mounted) return;
+      final changed = (res['changed_fields'] as List<dynamic>?) ?? const [];
+      final added = (res['new_fields'] as List<dynamic>?) ?? const [];
+      final summary = changed.isEmpty && added.isEmpty
+          ? 'No field changes detected for ${doc.filename}.'
+          : 'Updated ${doc.filename}: ${changed.length} changed, ${added.length} new. Please review and Approve & Verify.';
+      if (changed.isNotEmpty) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Review Changes: ${doc.filename}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: changed.whereType<Map<String, dynamic>>().map((c) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '${c['field']}: "${c['old_value']}" -> "${c['new_value']}"',
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Review in Card'),
+              ),
+            ],
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(summary)),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'Reprocess failed: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _reprocessAllDocuments() async {
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
+    try {
+      final res = await _profileService.reprocessAllDocuments(
+        authToken: widget.authToken,
+      );
+      await _refreshProfile();
+      if (!mounted) return;
+      final total = res['total'] ?? 0;
+      final needsReview = res['needs_review'] ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Reprocessed $total documents. $needsReview document(s) require review.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'Bulk reprocess failed: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _friendlyError(Object e) {
+    return e.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '').trim();
+  }
+
+  Future<void> _editDocumentCategory(UploadedDocumentRecord doc) async {
+    const categories = <String>['identity', 'income', 'caste', 'academic', 'banking', 'disability', 'other'];
+    String chosen = categories.contains(doc.category.toLowerCase())
+        ? doc.category.toLowerCase()
+        : 'other';
+    final next = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Update Document Category'),
+          content: DropdownButtonFormField<String>(
+            initialValue: chosen,
+            decoration: const InputDecoration(labelText: 'Category'),
+            items: categories
+                .map((c) => DropdownMenuItem(value: c, child: Text(AppHumanLabel.formatFieldKey(c))))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setDialogState(() => chosen = v);
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, chosen), child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (next == null || !mounted) return;
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
+    try {
+      await _profileService.updateDocumentCategory(
+        authToken: widget.authToken,
+        documentId: doc.documentId,
+        category: next,
+      );
+      if (!mounted) return;
+      _statusMessage = 'Updated category for ${AppHumanLabel.formatDocType(doc.documentType)}.';
+      await _refreshProfile();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = _friendlyError(e);
+        _loading = false;
+      });
+    }
+  }
+
+  static const Set<String> _restrictedProfileKeys = <String>{
+    'account_number',
+    'accountnumber',
+    'confirm_account_number',
+    'ifsc',
+    'ifsc_code',
+    'password',
+    'pin',
+    'otp',
+  };
+
+  List<({String title, List<MapEntry<String, String>> entries})> _groupProfileFields(
+    Map<String, String> fields,
+  ) {
+    final buckets = <String, List<MapEntry<String, String>>>{
+      'Personal Information': [],
+      'Contact & Address': [],
+      'Family & Income': [],
+      'Class 10 Education': [],
+      'Class 12 Education': [],
+      'Current Education': [],
+      'Certificates & Other': [],
+    };
+    for (final entry in fields.entries) {
+      final k = entry.key.toLowerCase();
+      if (_restrictedProfileKeys.any((r) => k.contains(r))) continue;
+      if (k.startsWith('class_10') || k.startsWith('tenth')) {
+        buckets['Class 10 Education']!.add(entry);
+      } else if (k.startsWith('class_12') || k.startsWith('twelfth')) {
+        buckets['Class 12 Education']!.add(entry);
+      } else if ({
+        'college_name',
+        'course',
+        'course_year',
+        'academic_year',
+        'current_semester',
+        'admission_year',
+        'roll_number',
+      }.any((t) => k.contains(t))) {
+        buckets['Current Education']!.add(entry);
+      } else if ({'mobile', 'email', 'address', 'pincode', 'district', 'taluk', 'street'}.any((t) => k.contains(t))) {
+        buckets['Contact & Address']!.add(entry);
+      } else if ({'father', 'mother', 'income', 'category', 'caste'}.any((t) => k.contains(t))) {
+        buckets['Family & Income']!.add(entry);
+      } else if ({'full_name', 'dob', 'date_of_birth', 'gender', 'disability', 'domicile'}.any((t) => k.contains(t))) {
+        buckets['Personal Information']!.add(entry);
+      } else {
+        buckets['Certificates & Other']!.add(entry);
+      }
+    }
+    return buckets.entries
+        .where((b) => b.value.isNotEmpty)
+        .map((b) => (title: b.key, entries: b.value))
+        .toList(growable: false);
+  }
+
   Future<void> _deleteDocument(UploadedDocumentRecord doc) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -347,6 +544,11 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
         foregroundColor: Colors.white,
         title: const Text('Document Profile & Verification'),
         actions: [
+          IconButton(
+            onPressed: _loading ? null : _reprocessAllDocuments,
+            icon: const Icon(Icons.autorenew),
+            tooltip: 'Reprocess All Documents',
+          ),
           IconButton(
             onPressed: _loading ? null : _refreshProfile,
             icon: const Icon(Icons.refresh),
@@ -596,47 +798,84 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Verified Applicant Profile',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: navy,
-                        ),
+                      const AppSectionHeader(
+                        title: 'Verified Applicant Profile',
+                        subtitle: 'Structured fields from your verified documents (banking credentials hidden)',
                       ),
-                      const SizedBox(height: 8),
-                      for (final entry in profile.fields.entries)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Row(
+                      const SizedBox(height: 10),
+                      for (final section in _groupProfileFields(profile.fields)) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                flex: 2,
-                                child: Text(
-                                  entry.key.toUpperCase(),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: dustyBlue,
-                                    fontSize: 12,
+                              Text(
+                                section.title,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              for (final entry in section.entries)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 1.5),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        flex: 2,
+                                        child: Text(
+                                          AppHumanLabel.formatFieldKey(entry.key),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.textSecondary,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        flex: 3,
+                                        child: Text(
+                                          entry.value,
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ),
-                              Expanded(
-                                flex: 3,
-                                child: Text(
-                                  entry.value,
-                                  style: const TextStyle(fontSize: 14),
-                                ),
-                              ),
                             ],
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
               ),
             ],
-            if (profile != null) ...[
+            if (profile != null && profile.documents.isEmpty) ...[
+              const SizedBox(height: 12),
+              AppStatePanel(
+                icon: Icons.folder_open_outlined,
+                title: 'No Documents Uploaded Yet',
+                message:
+                    'Select your Aadhaar, income, caste, marksheets, or bonafide certificates to populate your verified profile.',
+                actionLabel: 'Browse Device Files',
+                onAction: _loading ? null : () => _pickAndStage(useCamera: false),
+              ),
+            ],
+            if (profile != null && profile.documents.isNotEmpty) ...[
               const SizedBox(height: 12),
               for (final doc in profile.documents)
                 Card(
@@ -647,44 +886,74 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
-                              child: Text(
-                                doc.filename,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 15,
-                                  color: navy,
-                                ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    AppHumanLabel.formatDocType(doc.documentType),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                      color: navy,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    doc.filename,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Category: ${AppHumanLabel.formatFieldKey(doc.category)}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            Chip(
-                              label: Text(
-                                doc.verified ? 'Verified' : 'Review Needed',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              backgroundColor: doc.verified
-                                  ? const Color(0xFFE6F4EA)
-                                  : const Color(0xFFFFF3D6),
+                            const SizedBox(width: 8),
+                            doc.verified
+                                ? AppStatusBadge.success('Verified')
+                                : AppStatusBadge.warning('Review Needed'),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _loading ? null : () => _previewDocument(doc),
+                              icon: const Icon(Icons.visibility_outlined, size: 16),
+                              label: const Text('Preview'),
                             ),
-                            IconButton(
-                              onPressed: _loading
-                                  ? null
-                                  : () => _previewDocument(doc),
-                              icon: const Icon(Icons.visibility_outlined),
-                              tooltip: 'Preview Document',
+                            OutlinedButton.icon(
+                              onPressed: _loading ? null : () => _editDocumentCategory(doc),
+                              icon: const Icon(Icons.label_outline, size: 16),
+                              label: const Text('Category'),
                             ),
-                            IconButton(
-                              onPressed: _loading
-                                  ? null
-                                  : () => _deleteDocument(doc),
-                              icon: const Icon(Icons.delete_outline),
-                              tooltip: 'Delete Document',
+                            OutlinedButton.icon(
+                              onPressed: _loading ? null : () => _reprocessDocument(doc),
+                              icon: const Icon(Icons.autorenew, size: 16),
+                              label: const Text('Reprocess'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _loading ? null : () => _deleteDocument(doc),
+                              icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.error),
+                              label: const Text('Delete', style: TextStyle(color: AppColors.error)),
                             ),
                           ],
                         ),
+                        const SizedBox(height: 6),
                         Text(
-                          'Type: ${doc.documentType} • OCR: ${doc.ocrStatus} (${doc.ocrEngine})'
+                          'OCR: ${doc.ocrStatus} (${doc.ocrEngine})'
                           ' • Extraction: ${doc.extractionStatus}'
                           '${doc.pageCount > 1 ? ' • Pages: ${doc.pageCount}' : ''}'
                           '${doc.confidence != null ? ' • Confidence: ${(doc.confidence! * 100).toStringAsFixed(0)}%' : ''}'
@@ -714,7 +983,8 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
                             child: TextFormField(
                               controller: entry.value,
                               decoration: InputDecoration(
-                                labelText: entry.key,
+                                labelText: AppHumanLabel.formatFieldKey(entry.key),
+                                helperText: 'Key: ${entry.key}',
                                 border: const OutlineInputBorder(),
                                 isDense: true,
                               ),

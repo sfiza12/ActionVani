@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../services/media_services.dart';
 import '../../services/workflow_controller.dart';
+import 'receipts_screen.dart';
 
 enum ApplicationStage { submitted, processing, verification, completed }
 
-class ApplicationStatusScreen extends StatelessWidget {
+class ApplicationStatusScreen extends StatefulWidget {
   const ApplicationStatusScreen({
     super.key,
     this.referenceNumber = 'AV-DEMO-2026-001',
@@ -13,6 +15,9 @@ class ApplicationStatusScreen extends StatelessWidget {
     this.isLoading = false,
     this.errorMessage,
     this.workflowController,
+    this.authToken,
+    this.authProfileService,
+    this.initialApplications,
   });
 
   final String? referenceNumber;
@@ -21,6 +26,9 @@ class ApplicationStatusScreen extends StatelessWidget {
   final bool isLoading;
   final String? errorMessage;
   final WorkflowController? workflowController;
+  final String? authToken;
+  final AuthProfileService? authProfileService;
+  final List<Map<String, dynamic>>? initialApplications;
 
   static const Color navy = Color(0xFF34495E);
   static const Color dustyBlue = Color(0xFF66869A);
@@ -44,35 +52,93 @@ class ApplicationStatusScreen extends StatelessWidget {
   ];
 
   @override
+  State<ApplicationStatusScreen> createState() => _ApplicationStatusScreenState();
+}
+
+class _ApplicationStatusScreenState extends State<ApplicationStatusScreen> {
+  static const Color navy = ApplicationStatusScreen.navy;
+  static const Color dustyBlue = ApplicationStatusScreen.dustyBlue;
+  static const Color background = ApplicationStatusScreen.background;
+  static const Color secondaryText = ApplicationStatusScreen.secondaryText;
+  static const Color success = ApplicationStatusScreen.success;
+  static const Color border = ApplicationStatusScreen.border;
+  static const List<String> stages = ApplicationStatusScreen.stages;
+  static const List<String> descriptions = ApplicationStatusScreen.descriptions;
+
+  List<Map<String, dynamic>> _backendApps = const <Map<String, dynamic>>[];
+  bool _loadingApps = false;
+  String? _appsError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialApplications != null) {
+      _backendApps = widget.initialApplications!;
+    } else if (widget.authToken != null && widget.authToken!.isNotEmpty) {
+      _loadApplications();
+    }
+  }
+
+  Future<void> _loadApplications() async {
+    final token = widget.authToken;
+    if (token == null || token.isEmpty) return;
+    setState(() {
+      _loadingApps = true;
+      _appsError = null;
+    });
+    try {
+      final svc = widget.authProfileService ?? AuthProfileService();
+      final list = await svc.listApplications(authToken: token);
+      if (!mounted) return;
+      setState(() {
+        _backendApps = list;
+        _loadingApps = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _appsError = e.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '');
+        _loadingApps = false;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final wf = workflowController;
+    final wf = widget.workflowController;
     if (wf == null) {
       return _buildScaffold(
         context,
-        effectiveStage: currentStage,
-        effectiveRef: referenceNumber,
-        effectiveError: errorMessage,
-        isLive: false,
+        effectiveStage: widget.currentStage,
+        effectiveRef: widget.referenceNumber,
+        effectiveStatusMsg: widget.statusMessage,
+        effectiveError: widget.errorMessage,
+        isLive: widget.authToken != null && widget.authToken!.isNotEmpty,
       );
     }
     return AnimatedBuilder(
       animation: wf,
       builder: (context, _) {
         final outcome = wf.submissionOutcome;
-        final stage = outcome?.outcome == 'submitted'
+        final stage = outcome?.outcome == 'submitted' || wf.submittedReferenceNumber != null
             ? ApplicationStage.completed
-            : (wf.readyForReview
+            : (wf.readyForReview || wf.previewBlocks.isNotEmpty
                 ? ApplicationStage.verification
                 : (wf.isBusy || wf.activities.isNotEmpty
                     ? ApplicationStage.processing
                     : ApplicationStage.submitted));
-        final refText = outcome == null
-            ? (wf.activities.isEmpty ? null : 'In progress (local demo)')
-            : (outcome.reference ?? 'Not issued (local demonstration only)');
+        final refText = wf.submittedReferenceNumber ??
+            outcome?.reference ??
+            (wf.activities.isEmpty ? null : 'In progress');
+        final liveMsg = outcome?.portalMessage ??
+            wf.currentSectionTitle ??
+            (wf.activities.isNotEmpty ? wf.activities.last.description : null) ??
+            'Start a scholarship request in Chat to track live progress.';
         return _buildScaffold(
           context,
           effectiveStage: stage,
           effectiveRef: refText,
+          effectiveStatusMsg: liveMsg,
           effectiveError: wf.lastError,
           isLive: true,
         );
@@ -84,6 +150,7 @@ class ApplicationStatusScreen extends StatelessWidget {
     BuildContext context, {
     required ApplicationStage effectiveStage,
     required String? effectiveRef,
+    required String effectiveStatusMsg,
     required String? effectiveError,
     required bool isLive,
   }) {
@@ -99,6 +166,30 @@ class ApplicationStatusScreen extends StatelessWidget {
         backgroundColor: Colors.white,
         foregroundColor: navy,
         elevation: 0,
+        actions: [
+          if (widget.authToken != null && widget.authToken!.isNotEmpty)
+            IconButton(
+              onPressed: _loadingApps ? null : _loadApplications,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh Applications',
+            ),
+          TextButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ReceiptsScreen(
+                    workflowController: widget.workflowController,
+                    authToken: widget.authToken,
+                    authProfileService: widget.authProfileService,
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.receipt_long_outlined, size: 18),
+            label: const Text('Receipts'),
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -151,32 +242,97 @@ class ApplicationStatusScreen extends StatelessWidget {
 
             const SizedBox(height: 20),
 
-            if (isLoading)
+            if (widget.isLoading || _loadingApps)
               _buildLoading()
-            else if (effectiveError != null)
-              _buildError(effectiveError)
-            else if (effectiveRef == null)
+            else if (effectiveError != null || _appsError != null)
+              _buildError(effectiveError ?? _appsError!)
+            else if (effectiveRef == null && _backendApps.isEmpty)
               _buildEmptyState()
             else ...[
-              _buildReferenceCard(effectiveRef),
-              const SizedBox(height: 18),
-              _buildStatusCard(),
-              const SizedBox(height: 22),
-              _buildProgressCard(currentIndex),
-              const SizedBox(height: 24),
-              const Text(
-                'Application Timeline',
-                style: TextStyle(
-                  color: navy,
-                  fontSize: 19,
-                  fontWeight: FontWeight.w700,
+              if (_backendApps.isNotEmpty) ...[
+                for (final app in _backendApps)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                (app['portal_name'] ?? 'Scholarship Application').toString(),
+                                style: const TextStyle(
+                                  color: navy,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                            Chip(
+                              label: Text(
+                                (app['workflow_state'] ?? 'IN_PROGRESS').toString(),
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if ((app['current_section'] ?? '').toString().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Current Section: ${app['current_section']}',
+                            style: const TextStyle(color: secondaryText, fontSize: 13),
+                          ),
+                        ],
+                        if ((app['reference_number'] ?? '').toString().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Reference: ${app['reference_number']}',
+                            style: const TextStyle(
+                              color: success,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                        if ((app['status_message'] ?? '').toString().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            app['status_message'].toString(),
+                            style: const TextStyle(color: secondaryText, fontSize: 12),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+              if (effectiveRef != null) ...[
+                _buildReferenceCard(effectiveRef, isLive: isLive),
+                const SizedBox(height: 18),
+                _buildStatusCard(effectiveStatusMsg),
+                const SizedBox(height: 22),
+                _buildProgressCard(currentIndex),
+                const SizedBox(height: 24),
+                const Text(
+                  'Application Timeline',
+                  style: TextStyle(
+                    color: navy,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              ...List.generate(
-                stages.length,
-                (index) => _buildStageItem(index, currentIndex),
-              ),
+                const SizedBox(height: 18),
+                ...List.generate(
+                  stages.length,
+                  (index) => _buildStageItem(index, currentIndex),
+                ),
+              ],
             ],
           ],
         ),
@@ -184,7 +340,7 @@ class ApplicationStatusScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildReferenceCard(String? refText) {
+  Widget _buildReferenceCard(String? refText, {required bool isLive}) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(18),
@@ -196,17 +352,17 @@ class ApplicationStatusScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(
+              const Icon(
                 Icons.confirmation_number_outlined,
                 color: dustyBlue,
                 size: 18,
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Text(
-                'DEMO REFERENCE',
-                style: TextStyle(
+                isLive ? 'APPLICATION REFERENCE' : 'DEMO REFERENCE',
+                style: const TextStyle(
                   color: secondaryText,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -217,7 +373,7 @@ class ApplicationStatusScreen extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            refText ?? 'Not available',
+            refText ?? 'No active application yet',
             style: const TextStyle(
               color: navy,
               fontSize: 18,
@@ -229,7 +385,7 @@ class ApplicationStatusScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildStatusCard() {
+  Widget _buildStatusCard(String message) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(18),
@@ -256,7 +412,7 @@ class ApplicationStatusScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  statusMessage,
+                  message,
                   style: const TextStyle(
                     color: navy,
                     fontSize: 14,

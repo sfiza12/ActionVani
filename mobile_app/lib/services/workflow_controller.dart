@@ -768,7 +768,20 @@ class WorkflowController extends ChangeNotifier {
   List<ReceiptRecord> get receipts => List.unmodifiable(_receipts);
 
   void setLanguageCode(String code) {
-    _languageCode = code;
+    final normalized = code.trim().toLowerCase();
+    final next = (normalized == 'hi' || normalized == 'kn') ? normalized : 'en';
+    final changed = _languageCode != next;
+    _languageCode = next;
+    if (changed &&
+        _sessionService.state == SessionConnectionState.connected) {
+      try {
+        _sessionService.sendEvent('session.language', <String, dynamic>{
+          'language': next,
+        });
+      } catch (_) {
+        // Non-fatal: next workflow event also includes language.
+      }
+    }
     _notify();
   }
 
@@ -1867,7 +1880,8 @@ class WorkflowController extends ChangeNotifier {
     final completer = _pendingTurn = Completer<void>();
     _pendingActivityId = activityId;
     try {
-      _pendingRequestId = _sessionService.sendEvent(event, data);
+      final payload = <String, dynamic>{...data, 'language': _languageCode};
+      _pendingRequestId = _sessionService.sendEvent(event, payload);
       await completer.future.timeout(const Duration(seconds: 15));
     } catch (error) {
       if (identical(_pendingTurn, completer)) {
@@ -2161,20 +2175,6 @@ class WorkflowController extends ChangeNotifier {
                 .toList(growable: false);
           } else {
             _pendingQuickReplies = const <String>[];
-    _pendingDocumentSlot = null;
-    _pendingDocumentLabel = null;
-    _requiresManualBrowserBank = false;
-    _previewBlocks = const <Map<String, dynamic>>[];
-    _captchaVerified = false;
-    _readyForFinalSubmission = false;
-    _declarationText = null;
-    _declarationAccepted = false;
-    _submissionConfirmationId = null;
-    _submittedReferenceNumber = null;
-    _submittedReceiptId = null;
-    _acknowledgementAvailable = false;
-    _pendingControlConfirmationAction = null;
-    _pausedWorkflowStage = null;
           }
         } else if (_sectionWorkflowState != 'VALIDATION_ERROR' &&
             _sectionWorkflowState != 'CLARIFICATION_REQUIRED') {
@@ -2182,20 +2182,6 @@ class WorkflowController extends ChangeNotifier {
           _pendingQuestionFieldKey = null;
           _pendingQuestionLabel = null;
           _pendingQuickReplies = const <String>[];
-    _pendingDocumentSlot = null;
-    _pendingDocumentLabel = null;
-    _requiresManualBrowserBank = false;
-    _previewBlocks = const <Map<String, dynamic>>[];
-    _captchaVerified = false;
-    _readyForFinalSubmission = false;
-    _declarationText = null;
-    _declarationAccepted = false;
-    _submissionConfirmationId = null;
-    _submittedReferenceNumber = null;
-    _submittedReceiptId = null;
-    _acknowledgementAvailable = false;
-    _pendingControlConfirmationAction = null;
-    _pausedWorkflowStage = null;
         }
         final rawSecFields = data['fields'];
         if (rawSecFields is List) {

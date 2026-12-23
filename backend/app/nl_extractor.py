@@ -59,7 +59,7 @@ _GENDER_RE = re.compile(
 )
 
 _SENSITIVE_WORD_RE = re.compile(
-    r"\b(?:password|passwd|pwd|otp|mpin|pin|token|secret|aadhaar|aadhar|pan|ifsc|passport|bank\s+account|account\s+number|cvv)\b",
+    r"\b(?:password|passwd|pwd|otp|mpin|pin(?!\s*code)|token|secret|aadhaar|aadhar|pan|ifsc|passport|bank\s+account|account\s+number|cvv)\b",
     re.IGNORECASE,
 )
 

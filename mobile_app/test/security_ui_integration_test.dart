@@ -570,7 +570,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(
           find.text('Logout'),
-          300,
+          150,
           scrollable: find.byType(Scrollable).last,
         );
         await tester.pumpAndSettle();

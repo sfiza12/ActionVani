@@ -1489,6 +1489,91 @@ class WorkflowOrchestrator:
         assert self._page is not None
         return self._page
 
+    def bind_user(self, user_id: str | None) -> None:
+        """Bind this orchestrator's isolated BrowserContext to *user_id*."""
+        clean = str(user_id or "").strip() or None
+        existing = getattr(self, "_owner_user_id", None)
+        if existing and clean and existing != clean:
+            self.reset_isolated_context()
+        self._owner_user_id = clean
+
+    def reset_isolated_context(self) -> None:
+        """Close current page/context and create a fresh isolated BrowserContext."""
+        if self._browser_manager is not None and self._browser_manager.is_running:
+            for ctx in list(self._browser_manager._contexts):
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+            self._browser_manager._contexts.clear()
+            self._browser_manager._pages.clear()
+            self._page = self._browser_manager.new_page()
+
+    async def portal_register(
+        self,
+        *,
+        full_name: str,
+        username: str,
+        email: str,
+        mobile: str,
+        password: str,
+    ) -> dict[str, Any]:
+        """Register a new NSSAP portal account via real Playwright UI interactions."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor,
+            self._sync_portal_register,
+            full_name,
+            username,
+            email,
+            mobile,
+            password,
+        )
+
+    def _sync_portal_register(
+        self,
+        full_name: str,
+        username: str,
+        email: str,
+        mobile: str,
+        password: str,
+    ) -> dict[str, Any]:
+        try:
+            demo_portal = get_demo_portal_config()
+            if not demo_portal.enabled or not demo_portal.origin:
+                return self._error(
+                    "navigation_not_allowed",
+                    "Demo portal is not enabled.",
+                )
+            page = self._ensure_browser()
+            reg_url = f"{demo_portal.url.rstrip('/')}/register"
+            page.goto(reg_url, wait_until="domcontentloaded")
+            page.wait_for_timeout(400)
+            page.fill("input#fullName, input[name='fullName']", full_name)
+            page.fill("input#username, input[name='username']", username)
+            page.fill("input#email, input[name='email']", email)
+            page.fill("input#mobile, input[name='mobile']", mobile)
+            page.fill("input#password, input[name='password']", password)
+            page.fill("input#confirmPassword, input[name='confirmPassword']", password)
+            terms = page.locator("input#acceptedTerms, input[name='acceptedTerms'], input[type='checkbox']").first
+            if terms.count() > 0 and not terms.is_checked():
+                terms.check()
+            page.locator("button[type='submit']").first.click()
+            page.wait_for_timeout(900)
+            if "/dashboard" in (page.url or ""):
+                return {
+                    "success": True,
+                    "portal_state": "dashboard",
+                    "requires_login": False,
+                    "portal_message": f"Registered and signed into NSSAP as {username}.",
+                }
+            return self._error(
+                "portal_register_failed",
+                "Portal registration did not reach the dashboard. Check username/password requirements.",
+            )
+        except Exception as exc:
+            return self._error("portal_register_failed", f"Portal registration error: {exc}")
+
     def _recover_browser(self) -> Page:
         """Restart Chromium after a genuine crash (runs on executor thread)."""
         logger.warning(
@@ -1859,7 +1944,14 @@ class WorkflowOrchestrator:
 
             for cand in candidates:
                 if cand and cand in norm_values:
-                    patch[target_key] = norm_values[cand]
+                    val = norm_values[cand]
+                    if str(f.get("type") or "").lower() == "checkbox" and not isinstance(val, bool):
+                        s_val = str(val).strip().lower()
+                        if s_val in {"true", "yes", "1", "checked", "on", "हाँ", "हां", "ಹೌದು"}:
+                            val = True
+                        elif s_val in {"false", "no", "0", "unchecked", "off", "नहीं", "ಇಲ್ಲ", "ಬೇಡ"}:
+                            val = False
+                    patch[target_key] = val
                     break
         return patch
 
@@ -2037,6 +2129,12 @@ class WorkflowOrchestrator:
                 self._section_state = "FILL_SUPPORTED_FIELDS"
                 patch = self._match_values_to_fields(fields, values)
                 new_patch = {k: v for k, v in patch.items() if k not in all_requested}
+                if new_patch.get("sameAsCommunication") is True:
+                    # Fill communication fields and check sameAsCommunication first;
+                    # avoid filling perm* fields that become disabled by the portal.
+                    new_patch = {
+                        k: v for k, v in new_patch.items() if not k.startswith("perm")
+                    }
                 if not new_patch:
                     break
 

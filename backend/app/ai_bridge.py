@@ -46,8 +46,10 @@ def _enum_val(value: Any, default: Any = None) -> Any:
 
 
 _NEGATED_SCHOLARSHIP_PATTERN = re.compile(
-    r"\b(?:don't|do\s+not|not|never|no|cancel|stop|skip)\s+(?:want\s+to\s+|need\s+to\s+|like\s+to\s+)?"
-    r"(?:apply|applying|scholarship|nsp|nssap|ssp)\b",
+    r"(?:\b(?:don't|do\s+not|not|never|no|cancel|stop|skip)\s+(?:want\s+to\s+|need\s+to\s+|like\s+to\s+)?"
+    r"(?:apply|applying|scholarship|nsp|nssap|ssp)\b|"
+    r"(?:^|[\s,])(?:नहीं|मत|ना|रद्द|रोको|बंद)(?:[\s,.!?]|$)|"
+    r"(?:^|[\s,])(?:ಬೇಡ|ಇಲ್ಲ|ನಿಲ್ಲಿಸು|ರದ್ದು|ವಜಾ)(?:[\s,.!?]|$))",
     re.IGNORECASE,
 )
 
@@ -119,7 +121,15 @@ def classify_user_intent(transcript: str) -> dict[str, Any]:
     elif has_scholarship_domain and (
         intent == "scholarship_application"
         or target_scheme in {"nsp", "ssp"}
-        or (intent == "unknown" and re.search(r"\b(?:nsp|nssap|national\s+scholarship\s+portal|scholarship)\b|छात्रवृत्ति|ವಿದ್ಯಾರ್ಥಿವೇತನ", transcript, re.IGNORECASE))
+        or (
+            (intent in {"unknown", "general_government_service"} or confidence < 0.6)
+            and re.search(
+                r"\b(?:nsp|nssap|national\s+scholarship\s+portal|scholarship)\b|"
+                r"छात्रवृत्ति|स्कॉलरशिप|एनएसपी|ವಿದ್ಯಾರ್ಥಿವೇತನ|ಸ್ಕಾಲರ್‌?ಶಿಪ್|ಎನ್‌?ಎಸ್‌?ಪಿ",
+                transcript,
+                re.IGNORECASE,
+            )
+        )
     ):
         intent = "scholarship_application"
         clarification_required = False

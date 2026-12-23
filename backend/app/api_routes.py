@@ -339,6 +339,33 @@ def list_profile_documents_endpoint(
     return {"documents": docs}
 
 
+class DocumentCategoryUpdateRequest(BaseModel):
+    category: str = Field(..., min_length=1, max_length=64)
+
+
+class ProfileUpdateRequest(BaseModel):
+    account_full_name: str | None = Field(default=None, max_length=120)
+    fields: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.patch("/documents/{document_id}/category")
+def update_document_category_endpoint(
+    document_id: str,
+    payload: DocumentCategoryUpdateRequest,
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    try:
+        return profile_store.update_document_category(
+            user_id=user["user_id"],
+            document_id=document_id,
+            category=payload.category,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.put("/documents/{document_id}/verify")
 def verify_profile_document_endpoint(
     document_id: str,
@@ -383,6 +410,82 @@ def download_profile_document_file_endpoint(
     return FileResponse(path=str(file_path), filename=file_path.name)
 
 
+@router.post("/documents/{document_id}/reprocess")
+def reprocess_single_document_endpoint(
+    document_id: str,
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    from ai.ocr.service import extract_document_information
+
+    try:
+        return profile_store.reprocess_document(
+            user_id=user["user_id"],
+            document_id=document_id,
+            extractor_fn=lambda p, cat: extract_document_information(p, category_hint=cat),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/documents/reprocess")
+def reprocess_all_documents_endpoint(
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    from ai.ocr.service import extract_document_information
+
+    return profile_store.reprocess_user_documents(
+        user_id=user["user_id"],
+        extractor_fn=lambda p, cat: extract_document_information(p, category_hint=cat),
+    )
+
+
+class PortalAccountLinkRequest(BaseModel):
+    portal_origin: str = "http://localhost:3000"
+    portal_username: str
+    account_label: str = ""
+
+
+@router.get("/portal/account")
+def get_portal_account_endpoint(
+    portal_origin: str = "http://localhost:3000",
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    linked = profile_store.get_portal_account(
+        user_id=user["user_id"],
+        portal_origin=portal_origin,
+    )
+    return {"linked": linked is not None, "account": linked}
+
+
+@router.post("/portal/account")
+def link_portal_account_endpoint(
+    payload: PortalAccountLinkRequest,
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    try:
+        acct = profile_store.link_portal_account(
+            user_id=user["user_id"],
+            portal_origin=payload.portal_origin,
+            portal_username=payload.portal_username,
+            account_label=payload.account_label,
+        )
+        return {"linked": True, "account": acct}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/portal/account")
+def unlink_portal_account_endpoint(
+    portal_origin: str = "http://localhost:3000",
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    removed = profile_store.unlink_portal_account(
+        user_id=user["user_id"],
+        portal_origin=portal_origin,
+    )
+    return {"unlinked": removed}
+
+
 @router.get("/profile")
 def get_verified_profile_endpoint(
     scheme: str = "ssp",
@@ -392,6 +495,27 @@ def get_verified_profile_endpoint(
         user_id=user["user_id"],
         scheme=scheme,
     )
+
+
+@router.put("/profile")
+def update_verified_profile_endpoint(
+    payload: ProfileUpdateRequest,
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    result = profile_store.update_profile_fields(
+        user_id=user["user_id"],
+        updates=payload.fields,
+        account_full_name=payload.account_full_name,
+    )
+    summary = profile_store.get_profile_for_scheme(user_id=user["user_id"], scheme="ssp")
+    return {**result, "profile": summary}
+
+
+@router.get("/applications")
+def list_user_applications_endpoint(
+    user: dict[str, str] = Depends(_require_authenticated_user),
+) -> dict[str, Any]:
+    return {"applications": profile_store.list_applications(user["user_id"])}
 
 
 @router.get("/schemes/{scheme}/requirements")
