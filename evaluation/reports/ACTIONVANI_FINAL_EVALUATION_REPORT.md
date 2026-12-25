@@ -77,3 +77,4 @@
 - **Flutter Analyzer (`flutter analyze --no-pub`):** **0 errors, 0 warnings** (49 info notices).
 - **NSSAP (`npx tsc --noEmit && npm run build`):** Passed.
 - **Multi-ABI APK:** `mobile_app/build/app/outputs/flutter-apk/app-debug.apk` (`202,946,443` bytes, ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64`, SHA-256: `AFD4966E51D82E3046431C49E858597F5CFA1C5BA8C1E895B3CD77F6CDECEB7B`).
+

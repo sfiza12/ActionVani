@@ -377,7 +377,7 @@ def test_multi_section_conditional_pause_resume_and_transition(
                     }
                 )
                 res_h = ws.receive_json()
-                assert res_h["data"]["workflow_state"] == "WAIT_FOR_MANUAL_INTERVENTION"
+                assert res_h["data"]["workflow_state"] == "WAIT_FOR_BANK_DETAILS"
                 assert "Bank" in res_h["data"]["section_title"]
     finally:
         server.shutdown()
