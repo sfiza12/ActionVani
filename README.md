@@ -1,261 +1,134 @@
-# ActionVani (IndicAgent)
+# ActionVani
 
-> **Voice-Driven Agentic Execution Engine for Digital India Public Services**  
-> *Helping citizens complete government portal applications through natural voice conversations in their regional languages.*
+**ActionVani** is a document-aware, conversational AI execution agent that helps citizens complete multi-section government-service applications through natural voice and text interaction on an Android smartphone, using a FastAPI + Playwright backend to inspect and fill live web forms.
 
----
-
-## Table of Contents
-
-- [1. Project Overview](#1-project-overview)
-- [2. Problem Statement](#2-problem-statement)
-- [3. Proposed Solution](#3-proposed-solution)
-- [4. Methodology / Working Method](#4-methodology--working-method)
-- [5. Key Features](#5-key-features)
-- [6. System Architecture](#6-system-architecture)
-- [7. User Flow Diagram](#7-user-flow-diagram)
-- [8. Security and Privacy](#8-security-and-privacy)
-- [9. Limitations](#9-limitations)
-- [10. Future Scope](#10-future-scope)
-- [11. Repository Structure](#11-repository-structure)
+> **Demonstration Scope Notice:** ActionVani currently targets a locally maintained **National Student Scholarship Assistance Portal (NSSAP)** demonstration application (`http://localhost:3000`) because no authorized integration access to official government portals is configured. NSSAP is a local demonstration target only; no real government applications are filed.
 
 ---
 
-## 1. Project Overview
+## Problem Statement
 
-ActionVani (IndicAgent) is a voice-first, AI-powered mobile application designed to help Indian citizens apply for government services and welfare schemes. 
+Citizens applying for government scholarships and welfare schemes face multi-page web portals with inconsistent field labels, strict format rules, repetitive data entry across documents, complex document upload constraints, and accessibility barriers on mobile devices. Existing chatbots only answer static questions or extract OCR text without executing end-to-end form completion.
 
-Instead of forcing users to struggle with complicated websites, ActionVani lets citizens speak naturally in their own regional languages. The app listens to the user's request, opens the official government portal in a background browser, understands the application form, collects missing details through simple conversation, and fills out the form automatically. 
+## Proposed Solution
 
-After the user reviews and confirms the details, ActionVani submits the application and saves the official acknowledgement receipt directly on their phone.
+ActionVani separates **user interaction** (an accessible Flutter Android app with voice/text input, document vault, expanded review, and mobile CAPTCHA) from **autonomous browser execution** (a FastAPI backend combining PyMuPDF/EasyOCR, a centralized `SemanticEngine` + `FieldValidator`, Llama 3 8B via Ollama, and Playwright):
 
----
-
-## 2. Problem Statement
-
-India has built world-class digital systems like UPI and DigiLocker, but accessing public welfare portals remains difficult for ordinary citizens:
-
-- **Complicated Forms:** Portals like the National Scholarship Portal (NSP), State Scholarship Portal (SSP), and e-Shram have confusing multi-step forms with many dropdowns and technical inputs.
-- **English-Centric Interfaces:** Most portal instructions and error messages are written in technical English, making them hard to understand for regional-language speakers.
-- **Digital Literacy Barriers:** Citizens who are not comfortable with computers struggle with strict document formats, file size limits, and navigation.
-- **Cyber Cafe Exploitation:** Many citizens are forced to visit unaccredited cyber cafes, paying ₹100 to ₹300 per form just to get basic applications submitted.
-- **Privacy and Security Risks:** Sharing Aadhaar cards, bank details, and passwords with cyber cafe operators exposes citizens to data theft and misuse.
+1. **Authenticated Document Vault**: Citizens upload documents once; ActionVani classifies, extracts, and stores user-verified facts with provenance.
+2. **Semantic Form Discovery & Filling**: Playwright inspects live DOM inputs, `SemanticEngine` + `CandidateResolver` + `FieldValidator` resolve and normalize values, and `FormFiller` verifies React DOM readback.
+3. **Human-in-the-Loop Security Gates**: Restricted banking uses a dedicated secure dialog; CAPTCHA is captured live from the portal and solved manually on the phone; Applicant Declaration and final submission require explicit user confirmation.
+4. **Acknowledgement & Receipt Tracking**: Post-submission reference numbers, portal status, and genuine acknowledgement PDFs are persisted per user.
 
 ---
 
-## 3. Proposed Solution
+## Key Features
 
-ActionVani bridges this gap by turning complex web forms into a simple voice conversation. 
-
-The user taps a button and speaks in their regional language (such as Hindi, Kannada, or Tamil). ActionVani understands the request, opens the official government portal using a background browser, and inspects the form fields. If any information is missing, the AI asks the user for it one question at a time. It also helps scan documents using the phone camera to extract details automatically.
-
-### How ActionVani Differs from Normal Chatbots
-
-Most government chatbots only provide information, scheme rules, and website links. They tell you *where* to go, but you still have to fill out the form yourself. 
-
-ActionVani is an **agentic execution engine**: it does not just provide links—it actually interacts with the portal and fills out the application for you under your supervision.
+- **Voice & Text Interaction**: English primary workflow with preserved multilingual scaffolding (Hindi, Kannada) via Whisper speech recognition, MuRIL intent classification, and Flutter TTS.
+- **Document Intelligence**: Native PDF extraction (PyMuPDF) and scanned/image OCR (EasyOCR) with layout-aware preprocessing and user review.
+- **Generalized Semantic Engine**: Hybrid deterministic + Llama 3 8B (Ollama) section-level resolution with centralized validation (`field_validator.py`), guardian relationship inference, and dynamic dropdown matching.
+- **Mobile-Only Final Workflow**: Section I document checklist with per-slot upload/retry, expanded section-wise Application Review with **Read Summary Aloud**, live portal CAPTCHA PNG delivery + refresh on mobile, explicit declaration & submission consent, and receipt download.
+- **Strict Identity & Security Isolation**: Separate ActionVani user accounts and NSSAP portal accounts; raw bank account numbers and secrets never enter LLM prompts, persistent drafts, or logs.
 
 ---
 
-## 4. Methodology / Working Method
+## Technology Stack
 
-ActionVani completes applications through an 11-step process:
-
-1. **Voice Input:** The citizen taps the microphone and speaks their request in their regional language.
-2. **Speech Recognition:** The system converts the spoken audio into text.
-3. **Intent Recognition:** The AI identifies which government service or scheme the user wants.
-4. **Portal Navigation:** The backend launches an automated background browser and visits the official portal.
-5. **DOM Extraction:** The browser reads the webpage structure and identifies all required form fields.
-6. **Conversational Data Collection:** The AI asks the user for missing details one question at a time.
-7. **Document Processing:** The phone camera and OCR extract names and numbers from physical documents.
-8. **Form Filling:** The browser automatically enters the information into the correct portal fields.
-9. **Error Handling:** If the portal shows a validation error, the AI translates it into simple language and asks for a correction.
-10. **User Confirmation:** The app displays and reads aloud a summary of all entered details for the user's approval.
-11. **Submission and Receipt:** Once confirmed, the browser submits the form, downloads the official acknowledgement PDF, and saves it on the phone.
+| Layer | Technologies |
+| :--- | :--- |
+| **Mobile App** | Flutter (Dart), Drift/SQLite local cache, WebSocket (`SessionService`), MethodChannel document/audio services, `flutter_tts` |
+| **Backend API & Orchestration** | Python 3.11, FastAPI, Uvicorn, WebSockets, SQLite (`profile_store.py`, `receipt_store.py`), `WorkflowRouter`, `WorkflowOrchestrator` |
+| **AI & Document Pipeline** | PyMuPDF (`fitz`), EasyOCR, Whisper (`backend/ai/speech/`), MuRIL (`backend/ai/intent/`), Llama 3 8B via Ollama (`backend/ai/reasoning/`) |
+| **Browser Automation** | Playwright (Chromium, isolated per-session browser contexts), `dom_extractor.py`, `form_filler.py`, `nssap_portal.py` |
+| **Demo Portal (Separate Repo)** | React + TypeScript + Vite (`national-student-scholarship-assistance-portal-(nssap)`, local baseline tag `v1.0-nssap-baseline`, commit `2eb8180`) |
 
 ---
 
-## 5. Key Features
-
-- **Regional-Language Voice Interaction:** Speak and listen in your native Indian language.
-- **AI-Based Intent Recognition:** Automatically identifies which government scheme you need.
-- **Background Browser Automation:** Navigates live portals without requiring manual web browsing.
-- **Dynamic Webpage Reading:** Understands form inputs using webpage accessibility trees and HTML labels.
-- **Conversational Form Filling:** Collects missing information step-by-step instead of showing long forms.
-- **OCR Document Extraction:** Scans physical identity cards and certificates to extract details automatically.
-- **Secure Password Handling:** Passwords are typed securely on-screen and are never spoken aloud.
-- **OTP and CAPTCHA Assistance:** Prompts the user to solve visual CAPTCHAs or enter OTPs directly.
-- **Summary and Review Cards:** Shows clear, high-contrast review cards before submitting.
-- **Application Status Tracking:** Uses saved reference numbers to check application status on official portals.
-- **Offline Session Persistence:** Saves your progress locally so you can resume if your connection drops.
-- **My Receipts Manager:** Stores downloaded PDF acknowledgement receipts locally for offline viewing and sharing.
-
----
-
-## 6. System Architecture
-
-ActionVani consists of four core components working together in real time:
-
-- **Mobile Application (Flutter & Dart):** A simple Android app with a Material 3 interface, single-tap voice recording, visual review cards, secure credential storage, and an offline SQLite database.
-- **Backend Server (Python & FastAPI):** A fast orchestration server that manages real-time WebSocket communication between the phone, the AI models, and the browser.
-- **AI Processing Engine:** Handles speech-to-text (Whisper / Indic speech APIs), intent classification (MuRIL / IndicBERT), form reasoning (Qwen 2.5 / Llama 3), and document OCR (EasyOCR / PaddleOCR).
-- **Browser Automation (Playwright & Chromium):** A headless browser that visits official government websites, reads form fields, and types in user data.
-
-### Architecture Diagram
+## System Architecture
 
 ```mermaid
-flowchart TD
-    %% Styling
-    classDef clientStyle fill:#E1F5FE,stroke:#0288D1,stroke-width:2px,color:#01579B;
-    classDef backendStyle fill:#E8F5E9,stroke:#388E3C,stroke-width:2px,color:#1B5E20;
-    classDef aiStyle fill:#FFF3E0,stroke:#F57C00,stroke-width:2px,color:#E65100;
-    classDef browserStyle fill:#F3E5F5,stroke:#7B1FA2,stroke-width:2px,color:#4A148C;
-    classDef portalStyle fill:#ECEFF1,stroke:#455A64,stroke-width:2px,color:#263238;
-
-    subgraph CLIENT["Mobile App (Flutter)"]
-        UI["Voice UI & Summary Cards"]
-        STORAGE[("Local Database & Secure Storage")]
-    end
-
-    subgraph BACKEND["FastAPI Backend Orchestrator"]
-        SERVER["WebSocket & State Manager"]
-    end
-
-    subgraph AI["AI Processing Engine"]
-        SPEECH["Speech Recognition & Intent (Whisper / MuRIL)"]
-        REASONING["Form Reasoning (Qwen 2.5 / Llama 3)"]
-        OCR["Document OCR (EasyOCR)"]
-    end
-
-    subgraph AUTOMATION["Browser Automation"]
-        PLAYWRIGHT["Playwright & Headless Chromium"]
-    end
-
-    subgraph EXTERNAL["Official Government Portals"]
-        GOV["NSP / SSP / e-Shram"]
-    end
-
-    %% Connections
-    UI <-->|WebSocket Connection| SERVER
-    UI <-->|Save State & Receipts| STORAGE
-
-    SERVER <-->|Speech & Intent Analysis| SPEECH
-    SERVER <-->|Form Field Decisions| REASONING
-    SERVER <-->|Document Text Extraction| OCR
-    SERVER <-->|Automation Commands| PLAYWRIGHT
-
-    PLAYWRIGHT <-->|Form Actions & Receipt Download| GOV
-
-    %% Class assignments
-    class UI,STORAGE clientStyle;
-    class SERVER backendStyle;
-    class SPEECH,REASONING,OCR aiStyle;
-    class PLAYWRIGHT browserStyle;
-    class GOV portalStyle;
+flowchart LR
+    User["Citizen (Android Phone)"] <-->|"WebSocket /ws/session & HTTP /api/*"| API["FastAPI Backend (main.py / api_routes.py)"]
+    API <--> Router["WorkflowRouter & SessionStore"]
+    Router <--> Store[("SQLite: profile_store & receipt_store")]
+    Router <--> Orch["WorkflowOrchestrator (Single-Thread Playwright Executor)"]
+    Orch <--> Semantic["SemanticEngine, CandidateResolver & FieldValidator"]
+    Semantic <--> Ollama["Ollama (Llama 3 8B)"]
+    API <--> AI["Whisper STT · MuRIL Intent · PyMuPDF + EasyOCR"]
+    Orch <-->|"Playwright DOM & File Upload"| NSSAP["NSSAP Demo Portal (localhost:3000)"]
 ```
 
 ---
 
-## 7. User Flow Diagram
-
-The diagram below shows how a user interacts with ActionVani, including handling missing details, errors, and final approval:
-
-```mermaid
-flowchart TD
-    START([Start]) --> OPEN[Open ActionVani App]
-    OPEN --> SPEAK[Speak Request in Regional Language]
-    SPEAK --> ASR[Convert Speech to Text]
-    ASR --> INTENT[Detect Service & Intent]
-    INTENT --> PORTAL[Open Official Government Portal]
-    PORTAL --> READ[Read Form Fields via DOM]
-
-    READ --> CHECK_INFO{Is any required information missing?}
-    CHECK_INFO -- Yes --> ASK[Ask User via Voice]
-    ASK --> USER_REPLY[User Speaks Details or Takes Photo]
-    USER_REPLY --> PROCESS_DOC[Process Text / OCR Documents]
-    PROCESS_DOC --> READ
-
-    CHECK_INFO -- No --> FILL[Fill Form Fields via Browser]
-    FILL --> VALIDATE{Does the portal show validation errors?}
-    
-    VALIDATE -- Yes --> EXPLAIN_ERR[Explain Error in Simple Language]
-    EXPLAIN_ERR --> ASK
-
-    VALIDATE -- No --> REVIEW[Show Summary Card & Read Aloud]
-    REVIEW --> CONFIRM{Does user approve submission?}
-
-    CONFIRM -- No --> CANCEL[Application Cancelled / Not Submitted]
-    CANCEL --> END([End])
-
-    CONFIRM -- Yes --> SUBMIT[Submit Application]
-    SUBMIT --> RECEIPT[Download Acknowledgement PDF]
-    RECEIPT --> SAVE[Save Receipt in My Receipts & Speak Reference ID]
-    SAVE --> END
-```
-
----
-
-## 8. Security and Privacy
-
-ActionVani is designed with careful safeguards to protect user privacy:
-
-- **Zero-Vocal Passwords:** Users never speak passwords aloud. Passwords and PINs are entered only through a masked screen keypad.
-- **On-Device Storage:** Sensitive credentials and receipts are stored on the phone using encrypted device storage and Android Keystore.
-- **Isolated Browser Sessions:** Each application runs in a clean, separate browser session that is cleared after the task finishes.
-- **Approved Domains Only:** The browser is strictly restricted to official government websites (`.gov.in` and `.nic.in`).
-- **Untrusted Web Content:** Webpage text is cleaned and sanitized to prevent hidden website code from manipulating the AI.
-- **Mandatory User Confirmation:** The system will never submit a form without explicit user approval.
-- **No Unnecessary Logging:** Sensitive personal information like full Aadhaar numbers and passwords are never stored on central servers or written to log files.
-
----
-
-## 9. Limitations
-
-While ActionVani aims to make public services accessible, there are real-world technical limitations to consider:
-
-- **Frequent Portal Changes:** Government websites sometimes update their HTML layout or button names, which can temporarily disrupt automated field mapping.
-- **Anti-Automation Protections:** Some government portals actively block automated browsers or use strict rate-limiting.
-- **Complex CAPTCHAs & OTPs:** Visual image CAPTCHAs and SMS OTPs cannot be completed entirely automatically and require the user's manual help.
-- **Speech Recognition Challenges:** Noisy environments, heavy accents, and uncommon local dialects can lead to speech recognition errors.
-- **Document Quality in OCR:** Low-quality photos, folded papers, or handwritten text can cause errors during OCR scanning.
-- **Internet Connectivity:** Slow or unstable internet connections can cause portal timeouts during background browser sessions.
-- **Lack of Public APIs:** Because most portals do not offer public APIs, the system must rely on web browsing, which is slower than direct data connections.
-- **DigiLocker Access:** Direct DigiLocker document fetching depends on official API access, which may not be available for all schemes.
-
----
-
-## 10. Future Scope
-
-Planned improvements for future versions of ActionVani include:
-
-- **More Regional Languages:** Expanding voice support to more Indian languages and regional dialects.
-- **Additional Government Schemes:** Supporting more state and national welfare schemes, such as PM-KISAN and Ayushman Bharat.
-- **Improved AI Reasoning:** Using fine-tuned smaller language models for faster and more accurate form understanding.
-- **Higher OCR Accuracy:** Better handling of damaged, stamped, and regional-language certificates.
-- **Official DigiLocker Integration:** Adding direct API document fetching once public developer access is granted.
-- **Better Offline Capabilities:** Allowing users to fill out details offline and submit automatically when internet is available.
-- **Enhanced Accessibility:** Adding haptic feedback and high-contrast visuals for users with visual impairments.
-
----
-
-## 11. Repository Structure
+## Repository Structure
 
 ```text
 ActionVani/
-│
+├── backend/
+│   ├── ai/                  # Common schemas, Whisper speech, MuRIL intent, PyMuPDF/EasyOCR, Ollama reasoning
+│   ├── app/                 # FastAPI app, WorkflowRouter, WorkflowOrchestrator, SemanticEngine, FieldValidator, stores
+│   ├── browser/             # Playwright BrowserManager, DOMExtractor, FormFiller, NSSAP adapter, security policy
+│   └── tests/               # Backend unit, integration, security, and live Playwright E2E tests
 ├── mobile_app/
-│   └── lib/
-│       ├── ui/
-│       ├── services/
-│       └── database/
-│
-└── backend/
-    ├── browser/
-    └── ai/
+│   ├── android/             # Android manifest & localhost network_security_config.xml
+│   ├── lib/                 # Flutter UI screens, overlays (bank, CAPTCHA, password), services, WorkflowController
+│   └── test/                # Flutter unit and widget integration tests
+├── docs/                    # Architecture, implementation status, testing, research reference, deployment, roadmap
+├── evaluation/              # Evaluation reports and benchmark artifacts
+└── README.md
 ```
 
 ---
 
-<div align="center">
-  <sub><b>ActionVani (IndicAgent)</b> — Voice-Driven Execution for Digital India Public Services.</sub>
-</div>
+## Quick Start (Local Development)
+
+### 1. Start the NSSAP Demonstration Portal
+From the separate NSSAP repository (`national-student-scholarship-assistance-portal-(nssap)`):
+```powershell
+npm install
+npm run dev
+```
+Runs at `http://localhost:3000`.
+
+### 2. Start the ActionVani Backend
+From `ActionVani\backend`:
+```powershell
+$env:ACTIONVANI_HEADED="1"
+$env:ACTIONVANI_DEMO_PORTAL_ENABLED="1"
+$env:ACTIONVANI_ALLOW_SYNTHETIC_BANKING="1"
+$env:ACTIONVANI_DEMO_SUBMISSION_ENABLED="1"
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+Verify health: `GET http://127.0.0.1:8000/health` -> `{"status":"ok","message":"ActionVani backend is running."}`.
+
+### 3. Build & Install the Android Release APK (ADB Reverse)
+From `ActionVani\mobile_app`:
+```powershell
+flutter build apk --release --dart-define=ACTIONVANI_BACKEND_URL=ws://127.0.0.1:8000/ws/session --dart-define=ACTIONVANI_ALLOW_PLAINTEXT_DEV=true
+adb install -r build\app\outputs\flutter-apk\app-release.apk
+adb reverse tcp:8000 tcp:8000
+```
+
+See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for full setup and troubleshooting.
+
+---
+
+## Demonstration Workflow
+
+1. **ActionVani Account & Document Vault**: Register/log into ActionVani; upload and review synthetic documents (Aadhaar, marksheets, income/caste/bonafide certificates, passbook, photo, signature).
+2. **Service Request**: Speak or type `"Apply for my scholarship."`.
+3. **NSSAP Portal Authentication**: Log into or register an NSSAP account on the portal.
+4. **Autonomous Sections A–G**: ActionVani extracts live DOM fields, resolves candidates semantically, fills and verifies values, and asks only for genuinely missing/conflicting inputs.
+5. **Section H (Bank Details)**: Prefills verified non-credential passbook metadata into the secure phone dialog; user enters/selects a fictional account number; ActionVani fills, attaches passbook, verifies masked readback, and advances.
+6. **Section I (Document Upload)**: Displays a slot-by-slot checklist, auto-attaches matching vault documents, and provides per-slot upload/retry on mobile.
+7. **Preview, Mobile CAPTCHA & Submission**: Displays expanded section summaries with **Read Summary Aloud**, delivers the live portal CAPTCHA PNG to the phone, requires explicit declaration & submission consent, and saves the `AVSCH-...` reference and acknowledgement PDF.
+
+---
+
+## Known Limitations
+
+- **Section I Mobile Upload Reliability**: Certain Android file-picker / document upload edge cases remain under active investigation and are targeted in `enhancement/v2`.
+- **Demonstration Target Only**: Only the local NSSAP portal (`localhost:3000` / `127.0.0.1:3000`) is supported; external portals are blocked by security policy.
+- **English Primary Workflow**: Hindi and Kannada code paths are preserved but comprehensive multilingual validation is deferred until English acceptance is complete.
+- **Performance Baseline**: End-to-end latency optimization is deferred to `enhancement/v2` (current Section H→Submission live E2E runs average ~12.4s).
+
+For detailed status, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) and [docs/FUTURE_ROADMAP.md](docs/FUTURE_ROADMAP.md).
