@@ -12,7 +12,6 @@ import 'profile_screen.dart';
 import '../../l10n/app_strings.dart';
 import '../../main.dart';
 import '../../services/media_services.dart';
-import '../../services/security/credential_vault.dart';
 import '../../services/session_service.dart';
 import '../../services/workflow_controller.dart';
 

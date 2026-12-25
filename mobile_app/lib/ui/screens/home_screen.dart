@@ -197,6 +197,102 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
     await controller.submitNaturalOrStructuredInput(text);
   }
 
+  Future<void> _uploadDocumentForSlot(
+    WorkflowController controller, {
+    required String slotKey,
+    String accept = '.pdf,.jpg,.jpeg,.png',
+    int maxSizeKb = 2048,
+  }) async {
+    final ocr = widget.documentOcrService;
+    if (ocr == null || _isExtractingDocument || controller.isBusy) return;
+    final picked = await ocr.pickDocument();
+    if (picked == null || !mounted) return;
+
+    final file = File(picked.path);
+    if (!await file.exists()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This document could not be read. Please select another file.'),
+        ),
+      );
+      return;
+    }
+
+    final ext = '.${picked.name.split('.').last.toLowerCase()}';
+    final allowed = accept
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (allowed.isNotEmpty && !allowed.contains(ext)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please upload a PDF, JPG or PNG file.'),
+        ),
+      );
+      return;
+    }
+
+    final len = await file.length();
+    if (len <= 0) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This document could not be read. Please select another file.'),
+        ),
+      );
+      return;
+    }
+    if (len > maxSizeKb * 1024) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('This file exceeds the permitted size ($maxSizeKb KB).'),
+        ),
+      );
+      return;
+    }
+
+    final token = controller.authToken;
+    if (token == null || token.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please sign in to upload documents.')),
+      );
+      return;
+    }
+
+    setState(() => _isExtractingDocument = true);
+    try {
+      await AuthProfileService().uploadDocument(
+        authToken: token,
+        file: file,
+        category: slotKey,
+        filename: picked.name,
+      );
+      if (!mounted) return;
+      await controller.executeDocumentUploads();
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            msg.isNotEmpty
+                ? msg
+                : 'Could not upload document. Please select another file.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isExtractingDocument = false);
+      }
+    }
+  }
+
   Future<void> _pickAndExtractDocument(
     WorkflowController controller, {
     required bool useCamera,
@@ -552,14 +648,26 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
         final creds = await showActionVaniPortalLoginDialog(
           context,
           isPlaintextConnection: BackendConfig.websocketUrl.startsWith('ws://'),
+          initialRegisterMode: controller.portalRegisterMode,
+          linkedUsername: controller.linkedPortalUsername,
         );
         _portalLoginDialogOpen = false;
         if (!mounted) return;
         if (creds != null) {
-          await controller.submitPortalLogin(
-            username: creds.username,
-            password: creds.password,
-          );
+          if (creds.isRegister) {
+            await controller.submitPortalRegister(
+              fullName: creds.fullName,
+              username: creds.username,
+              email: creds.email,
+              mobile: creds.mobile,
+              password: creds.password,
+            );
+          } else {
+            await controller.submitPortalLogin(
+              username: creds.username,
+              password: creds.password,
+            );
+          }
         } else {
           controller.dismissPortalLoginPrompt();
         }
@@ -1556,6 +1664,9 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
 
     if (wfState == 'WAIT_FOR_BANK_DETAILS') {
       final isEncrypted = BackendConfig.websocketUrl.startsWith('wss://');
+      final canEnterOnPhone = isEncrypted ||
+          controller.demoPortalBankingAllowed ||
+          BackendConfig.allowPlaintextLocalDev;
       return Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(14),
@@ -1577,9 +1688,9 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              controller.requiresManualBrowserBank || !isEncrypted
+              !canEnterOnPhone
                   ? 'Encrypted wss:// transport is unavailable on this local connection. Enter your bank details directly in the NSSAP browser window, then tap below.'
-                  : 'Enter your Section H bank account details securely.',
+                  : 'Enter fictional demonstration bank details securely on your phone (never enter real bank credentials).',
               style: const TextStyle(color: _muted, fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: 10),
@@ -1587,13 +1698,15 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (isEncrypted)
+                if (canEnterOnPhone)
                   ElevatedButton.icon(
                     onPressed: controller.isBusy
                         ? null
                         : () async {
                             final bankData = await showActionVaniBankDetailsDialog(
                               context,
+                              isDemoMode: !isEncrypted && canEnterOnPhone,
+                              initialValues: controller.bankPrefill,
                             );
                             if (bankData != null) {
                               await controller.submitBankDetails(bankData);
@@ -1617,7 +1730,9 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
     }
 
     if (wfState == 'WAIT_FOR_MISSING_DOCUMENT' &&
-        controller.pendingDocumentSlot != null) {
+        (controller.pendingDocumentSlot != null ||
+            controller.documentChecklist.isNotEmpty)) {
+      final checklist = controller.documentChecklist;
       return Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(14),
@@ -1630,7 +1745,9 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Missing Document: ${controller.pendingDocumentLabel ?? controller.pendingDocumentSlot}',
+              checklist.isNotEmpty
+                  ? 'Section I: Document Checklist'
+                  : 'Missing Document: ${controller.pendingDocumentLabel ?? controller.pendingDocumentSlot}',
               style: const TextStyle(
                 color: _ink,
                 fontSize: 14,
@@ -1638,18 +1755,97 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
               ),
             ),
             const SizedBox(height: 8),
+            if (checklist.isNotEmpty)
+              ...checklist.map((item) {
+                final sk = (item['slot_key'] ?? '').toString();
+                final lbl = (item['label'] ?? sk).toString();
+                final st = (item['status'] ?? 'missing').toString();
+                final reason = (item['reason'] ?? '').toString();
+                final accept = (item['accept'] ?? '.pdf,.jpg,.jpeg,.png').toString();
+                final maxKb = (item['max_size_kb'] is int)
+                    ? item['max_size_kb'] as int
+                    : 2048;
+                final isDone = st == 'uploaded_verified';
+                final isFailed = st == 'failed';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        isDone
+                            ? Icons.check_circle_rounded
+                            : (isFailed
+                                ? Icons.error_outline_rounded
+                                : Icons.upload_file_rounded),
+                        size: 18,
+                        color: isDone
+                            ? const Color(0xFF2D7A46)
+                            : (isFailed
+                                ? const Color(0xFFB33A3A)
+                                : _navy),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              lbl,
+                              style: const TextStyle(
+                                color: _ink,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              isDone
+                                  ? 'Uploaded & verified'
+                                  : (reason.isNotEmpty
+                                      ? reason
+                                      : (st == 'ambiguous'
+                                          ? 'Multiple matches — select document'
+                                          : 'Missing')),
+                              style: TextStyle(
+                                color: isFailed
+                                    ? const Color(0xFFB33A3A)
+                                    : _muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!isDone && widget.documentOcrService != null)
+                        TextButton(
+                          onPressed: controller.isBusy || _isExtractingDocument
+                              ? null
+                              : () => _uploadDocumentForSlot(
+                                    controller,
+                                    slotKey: sk,
+                                    accept: accept,
+                                    maxSizeKb: maxKb,
+                                  ),
+                          child: Text(isFailed ? 'Retry' : 'Upload'),
+                        ),
+                    ],
+                  ),
+                );
+              }),
+            const SizedBox(height: 4),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (widget.documentOcrService != null)
+                if (widget.documentOcrService != null &&
+                    controller.pendingDocumentSlot != null)
                   ElevatedButton.icon(
                     onPressed: controller.isBusy || _isExtractingDocument
                         ? null
-                        : () => _pickAndExtractDocument(
-                            controller,
-                            useCamera: false,
-                          ),
+                        : () => _uploadDocumentForSlot(
+                              controller,
+                              slotKey: controller.pendingDocumentSlot!,
+                            ),
                     icon: const Icon(Icons.upload_file_rounded, size: 18),
                     label: const Text('Upload Missing Document'),
                   ),
@@ -1700,31 +1896,88 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
                 fontWeight: FontWeight.w700,
               ),
             ),
+            if (controller.previewMissingWarnings.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF6E6),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE6C88A)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Missing or Unverified Information:',
+                      style: TextStyle(
+                        color: Color(0xFF7A5300),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    ...controller.previewMissingWarnings.take(5).map(
+                          (w) => Text(
+                            '• $w',
+                            style: const TextStyle(
+                              color: Color(0xFF7A5300),
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             ...controller.previewBlocks.map((block) {
               final title = (block['title'] as String?) ?? 'Section';
               final rows = (block['rows'] as List?) ?? const [];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        color: _navy,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    ...rows.whereType<Map>().map(
-                      (r) => Text(
-                        '${r['label'] ?? ''}: ${r['value'] ?? ''}',
-                        style: const TextStyle(color: _ink, fontSize: 12),
-                      ),
-                    ),
-                  ],
+              return ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                initiallyExpanded: true,
+                title: Text(
+                  title,
+                  style: const TextStyle(
+                    color: _navy,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
+                children: rows
+                    .whereType<Map>()
+                    .map(
+                      (r) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 4,
+                              child: Text(
+                                '${r['label'] ?? ''}',
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 5,
+                              child: Text(
+                                '${r['value'] ?? ''}',
+                                style: const TextStyle(color: _ink, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                    .toList(growable: false),
               );
             }),
             const SizedBox(height: 8),
@@ -1732,6 +1985,13 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
+                OutlinedButton.icon(
+                  onPressed: controller.isBusy
+                      ? null
+                      : () => controller.readPreviewSummaryAloud(),
+                  icon: const Icon(Icons.volume_up_rounded, size: 18),
+                  label: const Text('Read Summary Aloud'),
+                ),
                 ElevatedButton.icon(
                   onPressed: controller.isBusy
                       ? null
@@ -1763,13 +2023,13 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           onPressed: controller.isBusy
               ? null
               : () async {
-                  final answer = await showActionVaniCaptchaDialog(context);
-                  if (answer != null && answer.trim().isNotEmpty) {
-                    await controller.verifyManualCaptcha(answer.trim());
-                  }
+                  await showActionVaniCaptchaDialog(
+                    context,
+                    controller: controller,
+                  );
                 },
           icon: const Icon(Icons.security_rounded),
-          label: const Text('Enter CAPTCHA from Browser'),
+          label: const Text('Complete CAPTCHA Verification'),
         ),
       );
     }
@@ -1888,7 +2148,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Application Submitted (NSSAP Demonstration)',
+              'Application Successfully Submitted',
               style: TextStyle(
                 color: _ink,
                 fontSize: 15,
@@ -1897,12 +2157,26 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
             ),
             const SizedBox(height: 6),
             Text(
+              'Scheme: ${controller.submittedScholarshipName ?? 'NSSAP Scholarship Application'}',
+              style: const TextStyle(color: _ink, fontSize: 13),
+            ),
+            Text(
               'Reference Number: ${controller.submittedReferenceNumber ?? 'Recorded'}',
               style: const TextStyle(
                 color: _ink,
                 fontSize: 13,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
               ),
+            ),
+            if (controller.submittedAt != null &&
+                controller.submittedAt!.isNotEmpty)
+              Text(
+                'Submitted: ${controller.submittedAt}',
+                style: const TextStyle(color: _muted, fontSize: 12),
+              ),
+            Text(
+              'Status: ${controller.submittedPortalStatus ?? 'Submitted'}',
+              style: const TextStyle(color: Color(0xFF2D7A46), fontSize: 12, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -1921,7 +2195,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
                         ? null
                         : () => controller.retryAcknowledgementDownload(),
                     icon: const Icon(Icons.download_rounded, size: 18),
-                    label: const Text('Retry Download'),
+                    label: const Text('Download Receipt'),
                   ),
               ],
             ),

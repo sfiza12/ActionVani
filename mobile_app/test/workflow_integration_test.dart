@@ -176,7 +176,10 @@ void main() {
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       sessionDao: dao,
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     const inputText = 'name: Asha Rao, dob: 2002-04-23, gender: female';
     await controller.submitTextRequest(
@@ -234,7 +237,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
       await controller.submitTextRequest(
         WorkflowController.parseKeyValueText('name: Asha Rao'),
@@ -276,7 +282,10 @@ void main() {
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
         sessionDao: dao,
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       try {
         await controller.submitTextRequest({'name': 'Asha Rao'});
         final confirmed = await controller.confirmSubmission();
@@ -530,7 +539,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
     service.messages.listen((message) {
       if (message.event == 'session.ready' &&
           message.sessionId == 'pending-session-2' &&
@@ -719,7 +731,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     // Session 1: complete full flow.
     await controller.submitTextRequest({'name': 'Asha Rao'});
@@ -844,7 +859,10 @@ void main() {
         final service = SessionService(
           websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
         );
-        final controller = WorkflowController(sessionService: service);
+        final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
         final sw = Stopwatch()..start();
         await controller.submitTextRequest({'name': 'Asha Rao'});
@@ -973,7 +991,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     const rawSensitive = 'aadhaar: 123456789012, otp: 987654';
     final parsed = WorkflowController.parseAndSanitizeText(rawSensitive);
@@ -1097,7 +1118,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     await controller.submitTextRequest({'name': 'Asha Rao'});
     expect(controller.sessionRevision, 1);
@@ -1564,7 +1588,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     final flow = controller.submitTextRequest({'name': 'Asha Rao'});
     await fillSeen.future.timeout(const Duration(seconds: 2));
@@ -1665,7 +1692,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
     try {
       await controller.submitTextRequest({'name': 'Asha Rao'});
       await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -1937,7 +1967,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       try {
         await controller.submitTextRequest({
           'name': 'Asha Rao',
@@ -1994,7 +2027,10 @@ void main() {
     final service = SessionService(
       websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
     );
-    final controller = WorkflowController(sessionService: service);
+    final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
     final stopwatch = Stopwatch()..start();
     await controller.submitTextRequest({'name': 'Asha Rao'});
@@ -2089,7 +2125,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-phase2a');
 
       await controller.classifyIntent('I want to apply for a scholarship');
@@ -2233,7 +2272,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-phase2b');
 
       final ok = await controller.submitPortalLogin(
@@ -2355,7 +2397,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-phase2c');
 
       await controller.executeActiveSection();
@@ -2490,7 +2535,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-2d1');
 
       await controller.executeActiveSection();
@@ -2739,7 +2787,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
 
       await controller.submitNaturalOrStructuredInput('I need help');
       expect(controller.clarificationRequired, isTrue);
@@ -2822,7 +2873,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-2e');
 
       final firstOk = await controller.executeDocumentUploads();
@@ -2932,7 +2986,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-2f');
 
       expect(await controller.checkManualBankCompletion(), isTrue);
@@ -3035,7 +3092,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-2g');
 
       expect(await controller.acceptFinalDeclaration(accepted: true), isTrue);
@@ -3126,7 +3186,10 @@ void main() {
       final service = SessionService(
         websocketUrl: 'ws://127.0.0.1:${mock.server.port}',
       );
-      final controller = WorkflowController(sessionService: service);
+      final controller = WorkflowController(
+      sessionService: service,
+      requestTimeout: const Duration(seconds: 15),
+    );
       controller.setAuthToken('tok-ctrl');
       await service.connect();
 

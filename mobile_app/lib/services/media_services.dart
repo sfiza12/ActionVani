@@ -760,6 +760,7 @@ class AuthProfileService {
     required String authToken,
     required File file,
     String category = 'general',
+    String? filename,
   }) async {
     if (!await file.exists()) {
       throw StateError('Selected document file does not exist.');
@@ -777,7 +778,7 @@ class AuthProfileService {
       final req = await client.postUrl(uri);
       req.headers.set('Authorization', 'Bearer $authToken');
       req.headers.set('Content-Type', 'application/octet-stream');
-      req.headers.set('X-Filename', file.uri.pathSegments.last);
+      req.headers.set('X-Filename', (filename != null && filename.trim().isNotEmpty) ? filename.trim() : file.uri.pathSegments.last);
       req.headers.set('X-Document-Category', category);
       req.add(bytes);
       final resp = await req.close().timeout(const Duration(seconds: 60));

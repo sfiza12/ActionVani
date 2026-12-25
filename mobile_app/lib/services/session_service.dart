@@ -48,7 +48,7 @@ class SessionService extends ChangeNotifier {
     WebSocketClient? webSocketClient,
     SessionDao? sessionDao,
     Duration handshakeTimeout = const Duration(seconds: 8),
-    Duration requestTimeout = const Duration(seconds: 10),
+    Duration requestTimeout = const Duration(seconds: 45),
   }) : _explicitWebsocketUrl = websocketUrl,
        _client =
            webSocketClient ??

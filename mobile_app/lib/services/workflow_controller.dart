@@ -145,9 +145,11 @@ class WorkflowController extends ChangeNotifier {
     required SessionService sessionService,
     TtsService? ttsService,
     ReceiptService? receiptService,
+    Duration requestTimeout = const Duration(seconds: 45),
   }) : _sessionService = sessionService,
        _ttsService = ttsService,
-       _receiptService = receiptService ?? ReceiptService() {
+       _receiptService = receiptService ?? ReceiptService(),
+       _requestTimeout = requestTimeout {
     _sessionService.addListener(_handleSessionServiceChanged);
     _subscription = _sessionService.messages.listen(
       _handleMessage,
@@ -158,6 +160,7 @@ class WorkflowController extends ChangeNotifier {
   final SessionService _sessionService;
   final TtsService? _ttsService;
   final ReceiptService _receiptService;
+  final Duration _requestTimeout;
   StreamSubscription<WebSocketMessage>? _subscription;
 
   String _languageCode = 'en';
@@ -185,6 +188,9 @@ class WorkflowController extends ChangeNotifier {
   AutomationProgress? get automationProgress => _automationProgress;
   String? _portalState;
   bool _requiresPortalLogin = false;
+  bool _portalRegisterMode = false;
+  bool _hasLinkedPortalAccount = false;
+  String? _linkedPortalUsername;
   bool _stopAfterNavigate = false;
   String? _currentSectionTitle;
   String? _sectionWorkflowState;
@@ -196,6 +202,16 @@ class WorkflowController extends ChangeNotifier {
   String? _pendingDocumentSlot;
   String? _pendingDocumentLabel;
   bool _requiresManualBrowserBank = false;
+  Map<String, dynamic> _bankPrefill = const {};
+  bool _demoPortalBankingAllowed = false;
+  List<Map<String, dynamic>> _documentChecklist = const [];
+  List<String> _previewMissingWarnings = const [];
+  String? _captchaChallengeId;
+  String? _captchaImageBase64;
+  String? _captchaError;
+  String? _submittedScholarshipName;
+  String? _submittedAt;
+  String? _submittedPortalStatus;
   List<Map<String, dynamic>> _previewBlocks = const <Map<String, dynamic>>[];
   bool _captchaVerified = false;
   bool _readyForFinalSubmission = false;
@@ -205,6 +221,9 @@ class WorkflowController extends ChangeNotifier {
   String? _submittedReferenceNumber;
   String? _submittedReceiptId;
   bool _acknowledgementAvailable = false;
+  int _lastWorkflowSeq = 0;
+  final Set<String> _timedOutRequestIds = <String>{};
+  bool _reconciling = false;
   String? _pendingControlConfirmationAction;
   String? _pausedWorkflowStage;
 
@@ -213,6 +232,9 @@ class WorkflowController extends ChangeNotifier {
   String? get pendingControlConfirmationAction =>
       _pendingControlConfirmationAction;
   bool get requiresPortalLogin => _requiresPortalLogin;
+  bool get portalRegisterMode => _portalRegisterMode;
+  bool get hasLinkedPortalAccount => _hasLinkedPortalAccount;
+  String? get linkedPortalUsername => _linkedPortalUsername;
   String? get currentSectionTitle => _currentSectionTitle;
   String? get sectionWorkflowState => _sectionWorkflowState;
   List<String> get completedSections => List.unmodifiable(_completedSections);
@@ -223,6 +245,16 @@ class WorkflowController extends ChangeNotifier {
   String? get pendingDocumentSlot => _pendingDocumentSlot;
   String? get pendingDocumentLabel => _pendingDocumentLabel;
   bool get requiresManualBrowserBank => _requiresManualBrowserBank;
+  Map<String, dynamic> get bankPrefill => _bankPrefill;
+  bool get demoPortalBankingAllowed => _demoPortalBankingAllowed;
+  List<Map<String, dynamic>> get documentChecklist => _documentChecklist;
+  List<String> get previewMissingWarnings => _previewMissingWarnings;
+  String? get captchaChallengeId => _captchaChallengeId;
+  String? get captchaImageBase64 => _captchaImageBase64;
+  String? get captchaError => _captchaError;
+  String? get submittedScholarshipName => _submittedScholarshipName;
+  String? get submittedAt => _submittedAt;
+  String? get submittedPortalStatus => _submittedPortalStatus;
   List<Map<String, dynamic>> get previewBlocks => List.unmodifiable(_previewBlocks);
   bool get captchaVerified => _captchaVerified;
   bool get readyForFinalSubmission => _readyForFinalSubmission;
@@ -252,7 +284,8 @@ class WorkflowController extends ChangeNotifier {
       );
       if (!_isCurrentGeneration(generation)) return false;
       return _sectionWorkflowState == 'DOCUMENTS_READY' ||
-          _sectionWorkflowState == 'WAIT_FOR_MISSING_DOCUMENT';
+          _sectionWorkflowState == 'WAIT_FOR_MISSING_DOCUMENT' ||
+          _sectionWorkflowState == 'WAIT_FOR_REVIEW_CONFIRMATION';
     } catch (_) {
       return false;
     } finally {
@@ -281,7 +314,8 @@ class WorkflowController extends ChangeNotifier {
       );
       if (!_isCurrentGeneration(generation)) return false;
       return _sectionWorkflowState == 'DOCUMENTS_READY' ||
-          _sectionWorkflowState == 'WAIT_FOR_MISSING_DOCUMENT';
+          _sectionWorkflowState == 'WAIT_FOR_MISSING_DOCUMENT' ||
+          _sectionWorkflowState == 'WAIT_FOR_REVIEW_CONFIRMATION';
     } catch (_) {
       return false;
     } finally {
@@ -356,6 +390,7 @@ class WorkflowController extends ChangeNotifier {
     _busy = true;
     final generation = _workflowGeneration;
     _lastError = null;
+    _captchaError = null;
     _notify();
     try {
       await _ensureConnected();
@@ -365,6 +400,7 @@ class WorkflowController extends ChangeNotifier {
         event: 'captcha.verify',
         data: <String, dynamic>{
           'challenge_answer': clean,
+          if (_captchaChallengeId != null) 'challenge_id': _captchaChallengeId,
           if (_authToken != null) 'auth_token': _authToken,
         },
       );
@@ -377,6 +413,67 @@ class WorkflowController extends ChangeNotifier {
         _busy = false;
         _notify();
       }
+    }
+  }
+
+  Future<bool> refreshCaptcha() async {
+    if (_disposed || _busy) return false;
+    _busy = true;
+    final generation = _workflowGeneration;
+    _lastError = null;
+    _captchaError = null;
+    _notify();
+    try {
+      await _ensureConnected();
+      if (!_isCurrentGeneration(generation)) return false;
+      await _sendAndAwait(
+        activityId: 'validate',
+        event: 'captcha.refresh',
+        data: <String, dynamic>{
+          if (_authToken != null) 'auth_token': _authToken,
+        },
+      );
+      if (!_isCurrentGeneration(generation)) return false;
+      return _captchaImageBase64 != null && _captchaImageBase64!.isNotEmpty;
+    } catch (_) {
+      return false;
+    } finally {
+      if (_isCurrentGeneration(generation)) {
+        _busy = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<void> readPreviewSummaryAloud() async {
+    if (_previewBlocks.isEmpty) return;
+    final parts = <String>[];
+    for (final block in _previewBlocks) {
+      final title = _safeBackendText(block['title'] as String?);
+      if (title.isNotEmpty) {
+        parts.add(title);
+      }
+      final rows = block['rows'];
+      if (rows is List) {
+        for (final r in rows.whereType<Map>()) {
+          final lbl = _safeBackendText(r['label']?.toString());
+          final low = lbl.toLowerCase();
+          if (low.contains('account') ||
+              low.contains('ifsc') ||
+              low.contains('password') ||
+              low.contains('aadhaar') ||
+              low.contains('pan')) {
+            continue;
+          }
+          final val = _safeBackendText(r['value']?.toString());
+          if (lbl.isNotEmpty && val.isNotEmpty) {
+            parts.add('$lbl: $val');
+          }
+        }
+      }
+    }
+    if (parts.isNotEmpty) {
+      _speakSafe(parts.join('. '));
     }
   }
 
@@ -557,6 +654,9 @@ class WorkflowController extends ChangeNotifier {
       if (!_isCurrentGeneration(generation)) return false;
       return _sectionWorkflowState != 'VALIDATION_ERROR';
     } catch (_) {
+      if (_isCurrentGeneration(generation) && _sessionService.isSessionReady) {
+        Future<void>.microtask(reconcileWorkflowState);
+      }
       return false;
     } finally {
       if (_isCurrentGeneration(generation)) {
@@ -617,6 +717,9 @@ class WorkflowController extends ChangeNotifier {
       if (!_isCurrentGeneration(generation)) return false;
       return _sectionWorkflowState != 'VALIDATION_ERROR';
     } catch (_) {
+      if (_isCurrentGeneration(generation) && _sessionService.isSessionReady) {
+        Future<void>.microtask(reconcileWorkflowState);
+      }
       return false;
     } finally {
       if (_isCurrentGeneration(generation)) {
@@ -624,6 +727,29 @@ class WorkflowController extends ChangeNotifier {
         _notify();
       }
     }
+  }
+
+  /// Synchronizes the mobile controller with the authoritative backend workflow state.
+  Future<void> reconcileWorkflowState() async {
+    if (_disposed || _reconciling || !_sessionService.isSessionReady) return;
+    _reconciling = true;
+    try {
+      final reqId = _sessionService.sendEvent('workflow.state_sync', <String, dynamic>{
+        if (_authToken != null) 'auth_token': _authToken,
+        'language': _languageCode,
+      });
+      _timedOutRequestIds.add(reqId);
+    } catch (_) {
+      // Best-effort reconciliation.
+    } finally {
+      _reconciling = false;
+    }
+  }
+
+  void openPortalAuthPrompt({bool register = false}) {
+    _portalRegisterMode = register;
+    _requiresPortalLogin = true;
+    _notify();
   }
 
   void dismissPortalLoginPrompt() {
@@ -683,6 +809,74 @@ class WorkflowController extends ChangeNotifier {
         await executeActiveSection(autoContinue: true);
       }
       return loggedIn;
+    } catch (_) {
+      return false;
+    } finally {
+      if (_isCurrentGeneration(generation)) {
+        _busy = false;
+        _notify();
+      }
+    }
+  }
+
+  /// Registers a new NSSAP portal account over the active WebSocket without
+  /// storing credentials in local history, drafts, or logs.
+  Future<bool> submitPortalRegister({
+    required String fullName,
+    required String username,
+    required String email,
+    required String mobile,
+    required String password,
+  }) async {
+    if (_disposed || _busy) return false;
+    final cleanUser = username.trim();
+    if (cleanUser.isEmpty ||
+        password.trim().isEmpty ||
+        fullName.trim().isEmpty ||
+        email.trim().isEmpty ||
+        mobile.trim().isEmpty) {
+      return false;
+    }
+
+    final activeWsUrl = _sessionService.currentWebsocketUrl;
+    if (activeWsUrl.startsWith('ws://') && !BackendConfig.allowPlaintextLocalDev) {
+      const msg =
+          'Plaintext portal credential transfer is disabled outside explicit local development mode.';
+      _lastError = msg;
+      _messages.add(const WorkflowChatMessage(text: msg, fromAssistant: true));
+      _notify();
+      return false;
+    }
+
+    _busy = true;
+    final generation = _workflowGeneration;
+    _lastError = null;
+    _requiresPortalLogin = false;
+    _portalRegisterMode = false;
+    _notify();
+
+    try {
+      await _ensureConnected();
+      if (!_isCurrentGeneration(generation)) return false;
+      await _sendAndAwait(
+        activityId: 'extract',
+        event: 'portal.register',
+        data: <String, dynamic>{
+          'full_name': fullName.trim(),
+          'username': cleanUser,
+          'email': email.trim(),
+          'mobile': mobile.trim(),
+          'password': password,
+          if (_authToken != null) 'auth_token': _authToken,
+        },
+      );
+      if (!_isCurrentGeneration(generation)) return false;
+      final registered = _portalState == 'application_form';
+      if (registered) {
+        _busy = false;
+        await executeActiveSection(autoContinue: true);
+      }
+      return registered;
     } catch (_) {
       return false;
     } finally {
@@ -987,6 +1181,8 @@ class WorkflowController extends ChangeNotifier {
 
     if (RegExp(
       r"^(?:let'?s\s+)?(?:start\s+again|start\s+over|begin\s+again|"
+      r"start\s+from\s+scratch|start\s+fresh(?:\s+application)?|"
+      r"new\s+application|fresh\s+application|"
       r"restart(?:\s+(?:the\s+)?(?:application|form|workflow|scholarship))?|"
       r"reset(?:\s+(?:the\s+)?(?:application|form|workflow))?|"
       r"phir\s+se\s+shuru(?:\s+karo)?)$",
@@ -1012,8 +1208,9 @@ class WorkflowController extends ChangeNotifier {
       return 'pause_workflow';
     }
     if (RegExp(
-      r'^(?:resume(?:\s+(?:the\s+)?(?:application|workflow|process))?|'
-      r'continue(?:\s+(?:the\s+)?(?:application|workflow))?|proceed)$',
+      r'^(?:(?:please\s+)?(?:resume|continue)(?:\s+(?:from\s+where\s+(?:you|we)\s+(?:stopped|left\s+off)|where\s+we\s+left\s+off|(?:with\s+)?(?:the\s+)?(?:existing\s+)?(?:application|workflow|process|form|draft)))?|'
+      r'proceed(?:\s+(?:with\s+)?(?:the\s+)?(?:application|workflow|form))?|'
+      r'keep\s+going|go\s+ahead|move\s+forward|next\s+step)$',
     ).hasMatch(cleaned)) {
       return 'resume_workflow';
     }
@@ -1030,10 +1227,22 @@ class WorkflowController extends ChangeNotifier {
       return 'summarize_missing';
     }
     if (RegExp(
-      r'^(?:use\s+(?:my\s+|the\s+)?(?:uploaded\s+|profile\s+)?documents|'
-      r'check\s+my\s+documents|reload\s+documents)$',
+      r'^(?:(?:please\s+)?(?:use|check|get|take|fetch|pull|read|load|apply)\s+'
+      r'(?:the\s+)?(?:information|info|data|details|values?)?\s*(?:from\s+)?'
+      r'(?:my\s+|the\s+)?(?:uploaded\s+|profile\s+|saved\s+)?'
+      r'(?:documents?|files?|certificates?|marks?\s*cards?|aadhaar|id)'
+      r'(?:\s+(?:information|info|data|details|values?|again))?|'
+      r'(?:please\s+)?(?:re)?check\s+(?:my\s+|the\s+)?(?:uploaded\s+)?documents(?:\s+again)?|'
+      r'reload\s+documents|search\s+my\s+documents|look\s+in\s+my\s+documents)$',
     ).hasMatch(cleaned)) {
       return 'use_uploaded_docs';
+    }
+    if (RegExp(
+      r'^(?:(?:i\s+(?:have\s+)?)?(?:completed|filled|entered|saved|done\s+with)\s+(?:the\s+)?bank(?:ing)?\s+(?:details|info|information|section)(?:\s+manually)?|'
+      r'bank(?:ing)?\s+details\s+(?:completed|done|filled)|'
+      r'check\s+bank(?:ing)?\s+(?:details|section))$',
+    ).hasMatch(cleaned)) {
+      return 'check_manual_banking';
     }
     return null;
   }
@@ -1078,9 +1287,10 @@ class WorkflowController extends ChangeNotifier {
           await _sendAndAwait(
             activityId: 'control',
             event: 'workflow.control',
-            data: const <String, dynamic>{
+            data: <String, dynamic>{
               'action': 'new_conversation',
               'confirm': true,
+              if (_authToken != null) 'auth_token': _authToken,
             },
           );
         } catch (_) {
@@ -1120,7 +1330,11 @@ class WorkflowController extends ChangeNotifier {
           await _sendAndAwait(
             activityId: 'control',
             event: 'workflow.control',
-            data: <String, dynamic>{'action': action, 'confirm': true},
+            data: <String, dynamic>{
+              'action': action,
+              'confirm': true,
+              if (_authToken != null) 'auth_token': _authToken,
+            },
           );
         } catch (_) {
           // Local reset succeeded.
@@ -1152,7 +1366,10 @@ class WorkflowController extends ChangeNotifier {
           await _sendAndAwait(
             activityId: 'control',
             event: 'workflow.control',
-            data: const <String, dynamic>{'action': 'pause_workflow'},
+            data: <String, dynamic>{
+              'action': 'pause_workflow',
+              if (_authToken != null) 'auth_token': _authToken,
+            },
           );
         } catch (_) {}
       }
@@ -1163,6 +1380,28 @@ class WorkflowController extends ChangeNotifier {
       _workflowStage = _pausedWorkflowStage ??
           (_pendingQuestionId != null ? 'collecting_details' : 'idle');
       _pausedWorkflowStage = null;
+      if (_sessionService.isSessionReady) {
+        _busy = true;
+        _notify();
+        try {
+          await _sendAndAwait(
+            activityId: 'control',
+            event: 'workflow.control',
+            data: <String, dynamic>{
+              'action': 'resume_workflow',
+              if (_authToken != null) 'auth_token': _authToken,
+            },
+          );
+          return;
+        } catch (_) {
+          // Fall through to local resume message.
+        } finally {
+          if (!_disposed) {
+            _busy = false;
+            _notify();
+          }
+        }
+      }
       _messages.add(
         WorkflowChatMessage(
           text: _pendingQuestionLabel != null
@@ -1172,21 +1411,13 @@ class WorkflowController extends ChangeNotifier {
         ),
       );
       _notify();
-      if (_sessionService.isSessionReady) {
-        try {
-          await _sendAndAwait(
-            activityId: 'control',
-            event: 'workflow.control',
-            data: const <String, dynamic>{'action': 'resume_workflow'},
-          );
-        } catch (_) {}
-      }
       return;
     }
 
     if (action == 'refresh_status' ||
         action == 'summarize_missing' ||
-        action == 'use_uploaded_docs') {
+        action == 'use_uploaded_docs' ||
+        action == 'check_manual_banking') {
       if (_sessionService.isSessionReady) {
         _busy = true;
         _notify();
@@ -1194,7 +1425,10 @@ class WorkflowController extends ChangeNotifier {
           await _sendAndAwait(
             activityId: 'control',
             event: 'workflow.control',
-            data: <String, dynamic>{'action': action},
+            data: <String, dynamic>{
+              'action': action,
+              if (_authToken != null) 'auth_token': _authToken,
+            },
           );
         } catch (_) {
           _messages.add(
@@ -1255,6 +1489,7 @@ class WorkflowController extends ChangeNotifier {
       final lower = trimmed.toLowerCase();
       final pendingAction = _pendingControlConfirmationAction!;
       if (lower == 'confirm' ||
+          lower == 'confirm restart' ||
           lower == 'yes' ||
           lower == 'yes, restart' ||
           lower == 'yes, cancel') {
@@ -1267,6 +1502,7 @@ class WorkflowController extends ChangeNotifier {
         return;
       }
       if (lower == 'keep current' ||
+          lower == 'cancel restart' ||
           lower == 'no' ||
           lower == 'never mind' ||
           lower == 'keep') {
@@ -1282,6 +1518,24 @@ class WorkflowController extends ChangeNotifier {
         _notify();
         return;
       }
+    }
+
+    final lowerInput = trimmed.toLowerCase();
+    if (lowerInput == 'login' ||
+        lowerInput == 'login to nssap' ||
+        lowerInput == 'sign in' ||
+        lowerInput == 'sign in to nssap') {
+      _messages.add(WorkflowChatMessage(text: trimmed, fromAssistant: false));
+      openPortalAuthPrompt(register: false);
+      return;
+    }
+    if (lowerInput == 'register account' ||
+        lowerInput == 'register nssap account' ||
+        lowerInput == 'register new account' ||
+        lowerInput == 'register') {
+      _messages.add(WorkflowChatMessage(text: trimmed, fromAssistant: false));
+      openPortalAuthPrompt(register: true);
+      return;
     }
 
     final controlAction = parseWorkflowControlCommand(trimmed);
@@ -1879,11 +2133,16 @@ class WorkflowController extends ChangeNotifier {
     _setStepStatus(activityId, ActivityStepStatus.inProgress);
     final completer = _pendingTurn = Completer<void>();
     _pendingActivityId = activityId;
+    String? sentReqId;
     try {
       final payload = <String, dynamic>{...data, 'language': _languageCode};
-      _pendingRequestId = _sessionService.sendEvent(event, payload);
-      await completer.future.timeout(const Duration(seconds: 15));
+      sentReqId = _sessionService.sendEvent(event, payload);
+      _pendingRequestId = sentReqId;
+      await completer.future.timeout(_requestTimeout);
     } catch (error) {
+      if (sentReqId != null) {
+        _timedOutRequestIds.add(sentReqId);
+      }
       if (identical(_pendingTurn, completer)) {
         _pendingTurn = null;
         _pendingRequestId = null;
@@ -1922,6 +2181,18 @@ class WorkflowController extends ChangeNotifier {
         }
         _sessionRevision = (data['revision'] as int?) ?? 0;
         _draftRevision = (data['draft_revision'] as int?) ?? 0;
+        _notify();
+        if (_portalState == 'application_form' && _authToken != null) {
+          Future<void>.microtask(reconcileWorkflowState);
+        }
+        return;
+
+      case 'workflow.progress':
+        if (!_isFromActiveSession(message)) return;
+        final progSec = _safeBackendText(data['section_title'] as String?);
+        if (progSec.isNotEmpty) {
+          _currentSectionTitle = progSec;
+        }
         _notify();
         return;
 
@@ -2029,6 +2300,24 @@ class WorkflowController extends ChangeNotifier {
               ? rawPortalState.trim()
               : null;
           _requiresPortalLogin = data['requires_login'] == true;
+          _hasLinkedPortalAccount = data['has_linked_portal_account'] == true;
+          final rawLinkedUser = data['linked_portal_username'];
+          _linkedPortalUsername = rawLinkedUser is String && rawLinkedUser.trim().isNotEmpty
+              ? rawLinkedUser.trim()
+              : null;
+          if (_requiresPortalLogin && !_hasLinkedPortalAccount) {
+            _portalRegisterMode = true;
+          } else {
+            _portalRegisterMode = false;
+          }
+          final rawQuickReplies = data['quick_replies'];
+          if (rawQuickReplies is List) {
+            _pendingQuickReplies = rawQuickReplies
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false);
+          }
           _stopAfterNavigate =
               data['stop_after_navigate'] == true || _requiresPortalLogin;
           final portalMsg = _safeBackendText(data['portal_message'] as String?);
@@ -2069,12 +2358,23 @@ class WorkflowController extends ChangeNotifier {
         return;
 
       case 'portal.login_result':
+      case 'portal.register_result':
         if (!_isCorrelatedResponse('extract', message)) return;
         final rawState = data['portal_state'];
         _portalState = rawState is String && rawState.trim().isNotEmpty
             ? rawState.trim()
             : _portalState;
         _requiresPortalLogin = data['requires_login'] == true;
+        final rawPortalQr = data['quick_replies'];
+        if (rawPortalQr is List) {
+          _pendingQuickReplies = rawPortalQr
+              .whereType<String>()
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+        } else if (!_requiresPortalLogin && _portalState == 'application_form') {
+          _pendingQuickReplies = const <String>[];
+        }
         final portalMsg = _safeBackendText(data['portal_message'] as String?);
         if (portalMsg.isNotEmpty) {
           _messages.add(
@@ -2120,22 +2420,60 @@ class WorkflowController extends ChangeNotifier {
         return;
 
       case 'workflow.control_result':
-        if (!_isCorrelatedResponse('control', message)) return;
+        final matchedCtrl = _isCorrelatedResponse('control', message);
+        final matchedFillCtrl = !matchedCtrl && _isCorrelatedResponse('fill', message);
+        if (!matchedCtrl && !matchedFillCtrl) return;
         final ctrlAction = data['action'] as String?;
         final ctrlMsg = _safeBackendText(data['portal_message'] as String?);
+        final ctrlPending = data['pending_question'];
+        if (ctrlPending is Map<String, dynamic>) {
+          final pqId = ctrlPending['question_id'] as String?;
+          final pqLabel = _safeBackendText(ctrlPending['label'] as String?);
+          if (pqId != null && pqId.isNotEmpty) {
+            _pendingQuestionId = pqId;
+            _pendingQuestionLabel = pqLabel.isNotEmpty ? pqLabel : pqId;
+            _workflowStage = 'collecting_details';
+          }
+        }
         if (ctrlMsg.isNotEmpty &&
             (ctrlAction == 'refresh_status' ||
                 ctrlAction == 'summarize_missing' ||
-                ctrlAction == 'use_uploaded_docs')) {
+                ctrlAction == 'use_uploaded_docs' ||
+                ctrlAction == 'resume_workflow' ||
+                ctrlAction == 'check_manual_banking')) {
           _messages.add(
             WorkflowChatMessage(text: ctrlMsg, fromAssistant: true),
           );
         }
-        _completeStep('control', message.requestId);
+        _completeStep(matchedCtrl ? 'control' : 'fill', message.requestId);
         return;
 
       case 'section.execute_result':
-        if (!_isCorrelatedResponse('fill', message)) return;
+      case 'workflow.state_result':
+        final isStateSync = message.event == 'workflow.state_result';
+        final incomingSeq = (data['workflow_seq'] as int?) ?? 0;
+        if (incomingSeq > 0 && incomingSeq < _lastWorkflowSeq) {
+          return;
+        }
+        final matchedFill = _isCorrelatedResponse('fill', message);
+        final matchedControl = !matchedFill && _isCorrelatedResponse('control', message);
+        final matchedLateOrAuthoritative = !matchedFill &&
+            !matchedControl &&
+            _isFromActiveSession(message) &&
+            (_timedOutRequestIds.remove(message.requestId) ||
+                isStateSync ||
+                (incomingSeq > _lastWorkflowSeq && incomingSeq > 0));
+        if (!matchedFill && !matchedControl && !matchedLateOrAuthoritative) return;
+        if (incomingSeq > _lastWorkflowSeq) {
+          _lastWorkflowSeq = incomingSeq;
+        }
+        if (matchedLateOrAuthoritative) {
+          _busy = false;
+          _lastError = null;
+        }
+        if (matchedControl) {
+          _completeStep('control', message.requestId);
+        }
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
@@ -2151,6 +2489,13 @@ class WorkflowController extends ChangeNotifier {
         if (rawSecTitle.isNotEmpty) {
           _currentSectionTitle = rawSecTitle;
         }
+        final rawBankPrefill = data['bank_prefill'];
+        if (rawBankPrefill is Map<String, dynamic>) {
+          _bankPrefill = Map<String, dynamic>.from(rawBankPrefill);
+        } else if (_sectionWorkflowState != 'WAIT_FOR_BANK_DETAILS') {
+          _bankPrefill = const {};
+        }
+        _demoPortalBankingAllowed = data['demo_portal_banking_allowed'] == true;
         final rawCompleted = data['completed_sections'];
         if (rawCompleted is List) {
           _completedSections = rawCompleted
@@ -2229,19 +2574,52 @@ class WorkflowController extends ChangeNotifier {
             secMsg.isNotEmpty ? secMsg : 'Validation failed for current section.',
           );
         } else {
-          _completeStep('fill', message.requestId);
+          if (matchedFill) {
+            _completeStep('fill', message.requestId);
+          } else {
+            _setStepStatus('fill', ActivityStepStatus.completed);
+            _notify();
+          }
+          if (_sectionWorkflowState == 'SECTION_ADVANCED' &&
+              _pendingQuestionId == null &&
+              !isStateSync &&
+              !_disposed) {
+            Future<void>.microtask(reconcileWorkflowState);
+          }
         }
         return;
 
       case 'bank.submit_result':
-        if (!_isCorrelatedResponse('fill', message)) return;
+        final matchedBankFill = _isCorrelatedResponse('fill', message);
+        final matchedBankCtrl = !matchedBankFill && _isCorrelatedResponse('control', message);
+        if (!matchedBankFill && !matchedBankCtrl) return;
+        if (matchedBankCtrl) {
+          _completeStep('control', message.requestId);
+        }
+        final incomingBankSeq = (data['workflow_seq'] as int?) ?? 0;
+        if (incomingBankSeq > _lastWorkflowSeq) {
+          _lastWorkflowSeq = incomingBankSeq;
+        }
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
         _requiresManualBrowserBank = data['requires_manual_browser'] == true;
+        final rawRetryPrefill = data['bank_prefill'];
+        if (rawRetryPrefill is Map<String, dynamic>) {
+          _bankPrefill = Map<String, dynamic>.from(rawRetryPrefill);
+        } else if (data['success'] == true) {
+          _bankPrefill = const {};
+          _requiresManualBrowserBank = false;
+        }
         final rawSec = _safeBackendText(data['section_title'] as String?);
         if (rawSec.isNotEmpty) {
           _currentSectionTitle = rawSec;
+        }
+        final rawChecklistBank = data['document_checklist'];
+        if (rawChecklistBank is List) {
+          _documentChecklist = rawChecklistBank
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
         }
         final rawPendingBankDoc = data['pending_document'];
         if (rawPendingBankDoc is Map<String, dynamic>) {
@@ -2268,11 +2646,24 @@ class WorkflowController extends ChangeNotifier {
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
+        final prevRev = data['draft_revision'];
+        if (prevRev is int) {
+          _draftRevision = prevRev;
+        }
         final rawBlocks = data['preview_blocks'];
         if (rawBlocks is List) {
           _previewBlocks = rawBlocks
               .whereType<Map<String, dynamic>>()
               .toList(growable: false);
+        }
+        final rawWarnings = data['missing_warnings'];
+        if (rawWarnings is List) {
+          _previewMissingWarnings = rawWarnings
+              .map((w) => _safeBackendText(w?.toString()))
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+        } else {
+          _previewMissingWarnings = const [];
         }
         final prevMsg = _safeBackendText(data['portal_message'] as String?);
         if (prevMsg.isNotEmpty) {
@@ -2289,6 +2680,15 @@ class WorkflowController extends ChangeNotifier {
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
+        final capId = data['captcha_challenge_id'] as String?;
+        final capImg = data['captcha_image_base64'] as String?;
+        if (capId != null && capId.isNotEmpty) {
+          _captchaChallengeId = capId;
+        }
+        if (capImg != null && capImg.isNotEmpty) {
+          _captchaImageBase64 = capImg;
+        }
+        _captchaError = null;
         final confMsg = _safeBackendText(data['portal_message'] as String?);
         if (confMsg.isNotEmpty) {
           _messages.add(
@@ -2299,12 +2699,40 @@ class WorkflowController extends ChangeNotifier {
         _completeStep('validate', message.requestId);
         return;
 
+      case 'captcha.refresh_result':
+        if (!_isCorrelatedResponse('validate', message)) return;
+        final refCapId = data['captcha_challenge_id'] as String?;
+        final refCapImg = data['captcha_image_base64'] as String?;
+        if (refCapId != null && refCapId.isNotEmpty) {
+          _captchaChallengeId = refCapId;
+        }
+        if (refCapImg != null && refCapImg.isNotEmpty) {
+          _captchaImageBase64 = refCapImg;
+        }
+        _captchaError = null;
+        _completeStep('validate', message.requestId);
+        return;
+
       case 'captcha.verify_result':
         if (!_isCorrelatedResponse('validate', message)) return;
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
         _captchaVerified = data['captcha_verified'] == true;
+        final verCapId = data['captcha_challenge_id'] as String?;
+        final verCapImg = data['captcha_image_base64'] as String?;
+        if (verCapId != null && verCapId.isNotEmpty) {
+          _captchaChallengeId = verCapId;
+        }
+        if (verCapImg != null && verCapImg.isNotEmpty) {
+          _captchaImageBase64 = verCapImg;
+        }
+        final capMsg = _safeBackendText(data['portal_message'] as String?);
+        if (!_captchaVerified && capMsg.isNotEmpty) {
+          _captchaError = capMsg;
+        } else {
+          _captchaError = null;
+        }
         final rawDecl = _safeBackendText(data['declaration_text'] as String?);
         if (rawDecl.isNotEmpty) {
           _declarationText = rawDecl;
@@ -2313,7 +2741,6 @@ class WorkflowController extends ChangeNotifier {
             (_sectionWorkflowState == 'READY_FOR_FINAL_SUBMISSION' ||
                 _sectionWorkflowState == 'READY_FOR_FINAL_DECLARATION') &&
             _captchaVerified;
-        final capMsg = _safeBackendText(data['portal_message'] as String?);
         if (capMsg.isNotEmpty) {
           _messages.add(
             WorkflowChatMessage(text: capMsg, fromAssistant: true),
@@ -2349,6 +2776,10 @@ class WorkflowController extends ChangeNotifier {
         );
         _declarationAccepted = data['declaration_accepted'] == true;
         _submissionConfirmationId = data['confirmation_id'] as String?;
+        final accDraftRev = data['draft_revision'];
+        if (accDraftRev is int) {
+          _draftRevision = accDraftRev;
+        }
         final accMsg = _safeBackendText(data['portal_message'] as String?);
         if (accMsg.isNotEmpty) {
           _messages.add(
@@ -2369,6 +2800,18 @@ class WorkflowController extends ChangeNotifier {
         if (refNo.isNotEmpty) {
           _submittedReferenceNumber = refNo;
         }
+        final schName = _safeBackendText(data['scholarship_name'] as String?);
+        if (schName.isNotEmpty) {
+          _submittedScholarshipName = schName;
+        }
+        final subAt = _safeBackendText(data['submitted_at'] as String?);
+        if (subAt.isNotEmpty) {
+          _submittedAt = subAt;
+        }
+        _submittedPortalStatus = _safeBackendText(
+          data['portal_status'] as String?,
+          fallback: 'Submitted',
+        );
         _submittedReceiptId = data['receipt_id'] as String?;
         _acknowledgementAvailable = data['acknowledgement_available'] == true;
         if (_sectionWorkflowState == 'SUBMISSION_SUCCESS' &&
@@ -2434,6 +2877,12 @@ class WorkflowController extends ChangeNotifier {
         _sectionWorkflowState = _safeBackendText(
           data['workflow_state'] as String?,
         );
+        final rawChecklist = data['document_checklist'];
+        if (rawChecklist is List) {
+          _documentChecklist = rawChecklist
+              .whereType<Map<String, dynamic>>()
+              .toList(growable: false);
+        }
         final rawPendingDoc = data['pending_document'];
         if (rawPendingDoc is Map<String, dynamic>) {
           _pendingDocumentSlot = rawPendingDoc['slot_key'] as String?;
@@ -2724,6 +3173,9 @@ class WorkflowController extends ChangeNotifier {
   void _resetForNewSession(String? newSessionId) {
     _workflowGeneration++;
     _busy = false;
+    _lastWorkflowSeq = 0;
+    _timedOutRequestIds.clear();
+    _reconciling = false;
     _activeSessionId = newSessionId;
     _sessionRevision = 0;
     _draftRevision = 0;

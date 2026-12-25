@@ -112,10 +112,11 @@ class SensitiveInput {
     ),
   ];
 
-  // A labeled identity field is treated cautiously even when an error message
-  // omits a colon or a detectable value pattern.
+  // A labeled banking/account identifier is treated as sensitive when it carries
+  // an actual numeric or masked identifier value, not when asking a question
+  // or referring to the field/section in prose.
   static final RegExp _restrictedIdentifierContext = RegExp(
-    r'\b(?:bank[\s_-]+(?:account|details?)|account[\s_-]+(?:number|no\.?|num|#))\b',
+    r'\b(?:bank[\s_-]+(?:account|details?)|account[\s_-]+(?:number|no\.?|num|#))\s*(?:[:=#]|\bis\b|\s+)\s*(?:[0-9x*][0-9x* -]{3,}[0-9x*]|[a-z0-9_-]*[0-9]{4,}[a-z0-9_-]*)\b',
     caseSensitive: false,
   );
 

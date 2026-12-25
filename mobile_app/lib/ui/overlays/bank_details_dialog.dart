@@ -8,18 +8,26 @@ import 'package:flutter/services.dart';
 Future<Map<String, dynamic>?> showActionVaniBankDetailsDialog(
   BuildContext context, {
   bool isDemoMode = false,
+  Map<String, dynamic> initialValues = const {},
 }) {
   return showDialog<Map<String, dynamic>>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _BankDetailsDialog(isDemoMode: isDemoMode),
+    builder: (_) => _BankDetailsDialog(
+      isDemoMode: isDemoMode,
+      initialValues: initialValues,
+    ),
   );
 }
 
 class _BankDetailsDialog extends StatefulWidget {
-  const _BankDetailsDialog({required this.isDemoMode});
+  const _BankDetailsDialog({
+    required this.isDemoMode,
+    this.initialValues = const {},
+  });
 
   final bool isDemoMode;
+  final Map<String, dynamic> initialValues;
 
   @override
   State<_BankDetailsDialog> createState() => _BankDetailsDialogState();
@@ -40,6 +48,22 @@ class _BankDetailsDialogState extends State<_BankDetailsDialog> {
 
   static final _ifscRegex = RegExp(r'^[A-Z]{4}0[A-Z0-9]{6}$');
   static final _acctRegex = RegExp(r'^\d{9,18}$');
+  static final _numericOnlyRegex = RegExp(r'^[\d\s.,/-]+$');
+
+  @override
+  void initState() {
+    super.initState();
+    String str(String key) => (widget.initialValues[key]?.toString() ?? '').trim();
+    _holderController.text = str('accountHolderName');
+    _bankNameController.text = str('bankName');
+    _branchNameController.text = str('branchName');
+    _ifscController.text = str('ifscCode').toUpperCase();
+    _branchAddressController.text = str('branchAddress');
+    final t = str('accountType');
+    if (t == 'Savings' || t == 'Other') {
+      _accountType = t;
+    }
+  }
 
   @override
   void dispose() {
@@ -72,6 +96,7 @@ class _BankDetailsDialogState extends State<_BankDetailsDialog> {
       'accountType': _accountType,
       'branchAddress': _branchAddressController.text.trim(),
       if (widget.isDemoMode) 'is_synthetic_demo': true,
+      if (widget.isDemoMode) 'demo_dialog': true,
     });
   }
 
@@ -88,23 +113,57 @@ class _BankDetailsDialogState extends State<_BankDetailsDialog> {
             children: [
               const Text(
                 'Enter fictional demonstration bank details only. Never enter UPI PINs, ATM PINs, CVVs, or passwords.',
-                style: TextStyle(fontSize: 12, color: Color(0xFF5F6B7A)),
+                style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
+              if (widget.isDemoMode) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.science_outlined, size: 16),
+                    label: const Text('Use Fictional Demo Account'),
+                    onPressed: () {
+                      setState(() {
+                        _accountController.text = '000012345678';
+                        _confirmAccountController.text = '000012345678';
+                      });
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               TextFormField(
                 controller: _holderController,
                 decoration: const InputDecoration(labelText: 'Account Holder Name *'),
-                validator: (v) => (v == null || v.trim().length < 2) ? 'Required' : null,
+                validator: (v) {
+                  final val = (v ?? '').trim();
+                  if (val.length < 2 || _numericOnlyRegex.hasMatch(val)) {
+                    return 'Enter a valid non-numeric name';
+                  }
+                  return null;
+                },
               ),
               TextFormField(
                 controller: _bankNameController,
                 decoration: const InputDecoration(labelText: 'Bank Name *'),
-                validator: (v) => (v == null || v.trim().length < 2) ? 'Required' : null,
+                validator: (v) {
+                  final val = (v ?? '').trim();
+                  if (val.length < 2 || _numericOnlyRegex.hasMatch(val)) {
+                    return 'Enter a valid non-numeric bank name';
+                  }
+                  return null;
+                },
               ),
               TextFormField(
                 controller: _branchNameController,
                 decoration: const InputDecoration(labelText: 'Branch Name *'),
-                validator: (v) => (v == null || v.trim().length < 2) ? 'Required' : null,
+                validator: (v) {
+                  final val = (v ?? '').trim();
+                  if (val.length < 2 || _numericOnlyRegex.hasMatch(val)) {
+                    return 'Enter a valid non-numeric branch name';
+                  }
+                  return null;
+                },
               ),
               TextFormField(
                 controller: _ifscController,

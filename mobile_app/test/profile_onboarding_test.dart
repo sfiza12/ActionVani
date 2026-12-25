@@ -472,8 +472,9 @@ class _FakeBatchAuthProfileService extends AuthProfileService {
     required String authToken,
     required File file,
     String category = 'general',
+    String? filename,
   }) async {
-    final name = file.uri.pathSegments.last;
+    final name = filename ?? file.uri.pathSegments.last;
     if (name == 'income.pdf' && !_failedOnce) {
       _failedOnce = true;
       throw StateError('Temporary network error');
