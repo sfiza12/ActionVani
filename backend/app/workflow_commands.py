@@ -11,6 +11,8 @@ _COMMAND_PATTERNS: list[tuple[str, bool, re.Pattern[str]]] = [
         True,
         re.compile(
             r"^(?:let'?s\s+)?(?:start\s+again|start\s+over|begin\s+again|"
+            r"start\s+from\s+scratch|start\s+fresh(?:\s+application)?|"
+            r"new\s+application|fresh\s+application|"
             r"restart(?:\s+(?:the\s+)?(?:application|form|workflow|scholarship))?|"
             r"reset(?:\s+(?:the\s+)?(?:application|form|workflow))?|"
             r"phir\s+se\s+shuru(?:\s+karo)?|"
@@ -55,8 +57,9 @@ _COMMAND_PATTERNS: list[tuple[str, bool, re.Pattern[str]]] = [
         "resume_workflow",
         False,
         re.compile(
-            r"^(?:resume(?:\s+(?:the\s+)?(?:application|workflow|process))?|"
-            r"continue(?:\s+(?:the\s+)?(?:application|workflow))?|proceed|"
+            r"^(?:(?:please\s+)?(?:resume|continue)(?:\s+(?:from\s+where\s+(?:you|we)\s+(?:stopped|left\s+off)|where\s+we\s+left\s+off|(?:with\s+)?(?:the\s+)?(?:existing\s+)?(?:application|workflow|process|form|draft)))?|"
+            r"proceed(?:\s+(?:with\s+)?(?:the\s+)?(?:application|workflow|form))?|"
+            r"keep\s+going|go\s+ahead|move\s+forward|next\s+step|"
             r"(?:आवेदन\s+)?(?:जारी\s+रखें|आगे\s+बढ़ें|फिर\s+से\s+जारी\s+करें)|"
             r"(?:ಅರ್ಜಿಯನ್ನು\s+)?(?:ಮುಂದುವರಿಸಿ|ಮುಂದುವರಿಸು))$",
             re.IGNORECASE,
@@ -88,10 +91,27 @@ _COMMAND_PATTERNS: list[tuple[str, bool, re.Pattern[str]]] = [
         "use_uploaded_docs",
         False,
         re.compile(
-            r"^(?:use\s+(?:my\s+|the\s+)?(?:uploaded\s+|profile\s+)?documents|"
-            r"check\s+my\s+documents|reload\s+documents|"
+            r"^(?:(?:please\s+)?(?:use|check|get|take|fetch|pull|read|load|apply)\s+"
+            r"(?:the\s+)?(?:information|info|data|details|values?)?\s*(?:from\s+)?"
+            r"(?:my\s+|the\s+)?(?:uploaded\s+|profile\s+|saved\s+)?"
+            r"(?:documents?|files?|certificates?|marks?\s*cards?|aadhaar|id)"
+            r"(?:\s+(?:information|info|data|details|values?|again))?|"
+            r"(?:please\s+)?(?:re)?check\s+(?:my\s+|the\s+)?(?:uploaded\s+)?documents(?:\s+again)?|"
+            r"reload\s+documents|search\s+my\s+documents|look\s+in\s+my\s+documents|"
+            r"(?:it(?:'s|\s+is)\s+in|i\s+already\s+(?:uploaded|provided)\s+(?:that|it)\s+in)\s+"
+            r"(?:my\s+|the\s+)?(?:uploaded\s+)?documents?|"
             r"मेरे\s+(?:अपलोड\s+किए\s+गए\s+)?दस्तावेज़\s+(?:उपयोग|इस्तेमाल)\s+करें|"
             r"ನನ್ನ\s+(?:ಅಪ್‌ಲೋಡ್\s+ಮಾಡಿದ\s+)?ದಾಖಲೆಗಳನ್ನು\s+ಬಳಸಿ)$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "check_manual_banking",
+        False,
+        re.compile(
+            r"^(?:(?:i\s+(?:have\s+)?)?(?:completed|filled|entered|saved|done\s+with)\s+(?:the\s+)?bank(?:ing)?\s+(?:details|info|information|section)(?:\s+manually)?|"
+            r"bank(?:ing)?\s+details\s+(?:completed|done|filled)|"
+            r"check\s+bank(?:ing)?\s+(?:details|section))$",
             re.IGNORECASE,
         ),
     ),

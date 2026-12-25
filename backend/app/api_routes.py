@@ -311,12 +311,19 @@ async def upload_profile_document_endpoint(
         ) as tmp:
             tmp.write(raw_bytes)
             tmp_path = tmp.name
-        if "category_hint" in inspect.signature(extract_uploaded_document).parameters:
-            extraction = extract_uploaded_document(
-                tmp_path, category_hint=x_document_category
-            )
-        else:
-            extraction = extract_uploaded_document(tmp_path)
+        try:
+            if "category_hint" in inspect.signature(extract_uploaded_document).parameters:
+                extraction = extract_uploaded_document(
+                    tmp_path, category_hint=x_document_category
+                )
+            else:
+                extraction = extract_uploaded_document(tmp_path)
+        except Exception:
+            extraction = {
+                "document_type": x_document_category or "general",
+                "fields": {},
+                "ocr_status": "skipped_or_empty",
+            }
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)

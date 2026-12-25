@@ -187,7 +187,7 @@ def perform_nssap_login(
     Credentials are never logged or stored by this helper.
     """
     state = detect_nssap_portal_state(page, timeout_ms=timeout_ms)
-    if state.state in ("homepage", "login_required"):
+    if state.state in ("homepage", "login_required", "registration"):
         if _is_visible(page, 'a[href="/login"]'):
             page.locator('a[href="/login"]').first.click()
             state = detect_nssap_portal_state(page, timeout_ms=timeout_ms)

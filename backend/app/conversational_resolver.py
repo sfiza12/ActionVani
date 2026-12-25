@@ -160,11 +160,45 @@ def resolve_dropdown_option(
             return OptionResolution(error_reason="ordinal_out_of_range")
 
     # 4. Semantic & multilingual alias matching against actual available options
+    _DOMAIN_EQUIV: dict[str, tuple[str, ...]] = {
+        "obc": ("2a", "2b", "3a", "3b", "cat 2a", "cat 2b", "other backward class", "backward class", "bc", "ebc"),
+        "sc": ("scheduled caste",),
+        "st": ("scheduled tribe",),
+        "general": ("gm", "unreserved", "ur", "open"),
+        "pass": ("passed", "distinction", "first class", "second class", "qualified"),
+        "passed": ("pass", "distinction", "first class", "second class", "qualified"),
+        "state board": ("secondary education examination board", "state board of secondary", "school examination and assessment board", "sslc", "puc", "hsc"),
+        "cbse": ("central board of secondary education",),
+        "icse": ("council for the indian school certificate", "isc"),
+        "undergraduate": ("b tech", "btech", "b e", "be", "bachelor of technology", "bachelor of engineering", "b sc", "bsc", "b com", "bcom", "b a", "ba", "ug"),
+        "postgraduate": ("m tech", "mtech", "m sc", "msc", "mba", "mca", "master of", "pg"),
+        "karnataka": ("ka", "kar"),
+        "maharashtra": ("mh", "mah"),
+        "tamil nadu": ("tn",),
+        "kerala": ("kl",),
+        "delhi nct": ("dl", "delhi", "new delhi"),
+        "andhra pradesh": ("ap",),
+        "telangana": ("ts", "tg"),
+        "uttar pradesh": ("up",),
+        "madhya pradesh": ("mp",),
+        "west bengal": ("wb",),
+        "rajasthan": ("rj",),
+        "gujarat": ("gj",),
+        "bihar": ("br",),
+        "odisha": ("or", "od"),
+        "punjab": ("pb",),
+        "haryana": ("hr",),
+        "1": ("1st year", "ist year", "first year", "year 1"),
+        "2": ("2nd year", "iind year", "second year", "year 2"),
+        "3": ("3rd year", "iiird year", "third year", "year 3"),
+        "4": ("4th year", "ivth year", "fourth year", "year 4"),
+    }
     matched_options: list[dict[str, str]] = []
     for opt in selectable:
         opt_val_norm = _normalize_phrase(opt["value"])
         opt_lbl_norm = _normalize_phrase(opt["label"])
         aliases = set(_OPTION_ALIASES.get(opt_val_norm, ())) | set(_OPTION_ALIASES.get(opt_lbl_norm, ()))
+        aliases |= set(_DOMAIN_EQUIV.get(opt_val_norm, ())) | set(_DOMAIN_EQUIV.get(opt_lbl_norm, ()))
         aliases.add(opt_val_norm)
         aliases.add(opt_lbl_norm)
 
@@ -187,6 +221,36 @@ def resolve_dropdown_option(
             ambiguous_labels=tuple(o["label"] for o in matched_options),
             error_reason="ambiguous",
         )
+
+    # 5. High-confidence token similarity ranking (only when unambiguous)
+    _STOP = {"the", "of", "and", "in", "for", "to", "a", "an", "select", "option"}
+    q_tokens = {t for t in norm.split() if t and t not in _STOP}
+    if q_tokens:
+        scored: list[tuple[float, dict[str, str]]] = []
+        for opt in selectable:
+            o_tokens = {
+                t
+                for t in (_normalize_phrase(opt["label"]) + " " + _normalize_phrase(opt["value"])).split()
+                if t and t not in _STOP
+            }
+            if not o_tokens:
+                continue
+            inter = len(q_tokens & o_tokens)
+            if inter == 0:
+                continue
+            score = inter / max(len(q_tokens), len(o_tokens))
+            if score >= 0.65:
+                scored.append((score, opt))
+        if scored:
+            scored.sort(key=lambda x: x[0], reverse=True)
+            if len(scored) == 1 or (scored[0][0] - scored[1][0] >= 0.25):
+                best = scored[0][1]
+                return OptionResolution(matched_value=best["value"], matched_label=best["label"])
+            if len(scored) > 1 and (scored[0][0] - scored[1][0] < 0.25):
+                return OptionResolution(
+                    ambiguous_labels=tuple(o["label"] for _, o in scored[:4]),
+                    error_reason="ambiguous",
+                )
 
     return OptionResolution(error_reason="no_match")
 

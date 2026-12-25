@@ -202,6 +202,7 @@ class WorkflowOrchestrator:
         self._reviewed_form_fingerprint: str | None = None
         self._reviewed_draft_revision: int | None = None
         self._reviewed_dom_revision: int | None = None
+        self._active_captcha_challenge_id: str | None = None
         self._form_state_key = secrets.token_bytes(32)
         self._portal_state_ready = False
         self._completed_sections: list[str] = []
@@ -294,11 +295,17 @@ class WorkflowOrchestrator:
                         const cardText = card ? (card.innerText || '') : '';
                         const attached = /remove/i.test(cardText) || (el.files && el.files.length > 0);
                         const required = el.required || (label.includes('*') && !/optional|conditional/i.test(cardText));
+                        let maxSizeKb = 2048;
+                        const kbMatch = cardText.match(/max\\s+(\\d+)\\s*kb/i);
+                        const mbMatch = cardText.match(/max\\s+(\\d+)\\s*mb/i);
+                        if (kbMatch) maxSizeKb = parseInt(kbMatch[1], 10);
+                        else if (mbMatch) maxSizeKb = parseInt(mbMatch[1], 10) * 1024;
                         return {
                             slot_key: slotKey,
                             selector: rawId ? `#${rawId}` : 'input[type="file"]',
                             label,
                             accept: el.accept || '.pdf,.jpg,.jpeg,.png',
+                            max_size_kb: maxSizeKb,
                             required: Boolean(required),
                             attached: Boolean(attached),
                         };
@@ -332,6 +339,48 @@ class WorkflowOrchestrator:
         self._nssap_declaration_accepted = False
         self._nssap_preview_fingerprint = None
 
+    def _prepare_portal_upload_path(
+        self,
+        file_path: str,
+        *,
+        accept: str | None = None,
+        max_size_kb: int | None = None,
+        slot_key: str = "",
+    ) -> str:
+        """Convert PDF image documents (e.g. photo/signature) to JPG when portal rejects PDF."""
+        src = Path(file_path)
+        if not src.is_file() or src.suffix.lower() != ".pdf":
+            return file_path
+        acc_low = str(accept or "").lower()
+        allows_pdf = ".pdf" in acc_low or not acc_low
+        allows_jpg = any(ext in acc_low for ext in (".jpg", ".jpeg", ".png"))
+        if allows_pdf and slot_key not in {"photograph", "signature"}:
+            return file_path
+        if not allows_jpg and slot_key not in {"photograph", "signature"}:
+            return file_path
+        try:
+            import tempfile
+            import pymupdf
+
+            doc = pymupdf.open(str(src))
+            try:
+                page = doc[0]
+                pix = page.get_pixmap(dpi=150)
+                out_dir = Path(tempfile.gettempdir()) / "actionvani_portal_uploads"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_path = out_dir / f"{src.stem}.jpg"
+                pix.save(str(out_path))
+                limit_bytes = int(max_size_kb or 300) * 1024
+                if out_path.stat().st_size > limit_bytes:
+                    pix_small = page.get_pixmap(dpi=96)
+                    pix_small.save(str(out_path))
+                return str(out_path)
+            finally:
+                doc.close()
+        except Exception:
+            logger.debug("Could not rasterize PDF upload %s for image-only slot", src.name)
+            return file_path
+
     def _sync_execute_document_uploads(
         self, user_id: str, session_values: dict[str, Any]
     ) -> dict[str, Any]:
@@ -361,10 +410,57 @@ class WorkflowOrchestrator:
             session_values=session_values,
         )
 
+        slot_meta = {str(s.get("slot_key") or ""): s for s in slots}
         matched_uploads: list[dict[str, Any]] = []
         failed_uploads: list[dict[str, Any]] = []
+        status_by_slot: dict[str, dict[str, Any]] = {}
+
+        for s in slots:
+            sk = str(s.get("slot_key") or "")
+            if s.get("attached"):
+                item_info = {
+                    "slot_key": sk,
+                    "label": str(s.get("label") or sk),
+                    "document_id": None,
+                    "filename": None,
+                    "acknowledged": True,
+                }
+                matched_uploads.append(item_info)
+                status_by_slot[sk] = {"status": "uploaded_verified", "reason": None}
+
         for item in plan.matched:
-            up_res = self._sync_upload_document_file(item.file_path, selector=item.selector)
+            s_info = slot_meta.get(item.slot_key, {})
+            upload_path = self._prepare_portal_upload_path(
+                item.file_path,
+                accept=s_info.get("accept"),
+                max_size_kb=s_info.get("max_size_kb"),
+                slot_key=item.slot_key,
+            )
+            p_up = Path(upload_path)
+            allowed_exts = [
+                ext.strip().lower()
+                for ext in str(s_info.get("accept") or ".pdf,.jpg,.jpeg,.png").split(",")
+                if ext.strip()
+            ]
+            max_kb = int(s_info.get("max_size_kb") or 2048)
+            if not p_up.is_file():
+                reason = "This document could not be read. Please select another file."
+                failed_uploads.append({"slot_key": item.slot_key, "label": item.label, "reason": reason})
+                status_by_slot[item.slot_key] = {"status": "failed", "reason": reason, "filename": item.filename}
+                continue
+            if allowed_exts and p_up.suffix.lower() not in allowed_exts:
+                exts_label = ", ".join(e.lstrip(".").upper() for e in allowed_exts)
+                reason = f"Please upload a {exts_label} file."
+                failed_uploads.append({"slot_key": item.slot_key, "label": item.label, "reason": reason})
+                status_by_slot[item.slot_key] = {"status": "failed", "reason": reason, "filename": item.filename}
+                continue
+            if p_up.stat().st_size > max_kb * 1024:
+                reason = f"This file exceeds the permitted size ({max_kb} KB)."
+                failed_uploads.append({"slot_key": item.slot_key, "label": item.label, "reason": reason})
+                status_by_slot[item.slot_key] = {"status": "failed", "reason": reason, "filename": item.filename}
+                continue
+
+            up_res = self._sync_upload_document_file(upload_path, selector=item.selector)
             if up_res.get("success") and up_res.get("acknowledged"):
                 matched_uploads.append(
                     {
@@ -375,22 +471,66 @@ class WorkflowOrchestrator:
                         "acknowledged": True,
                     }
                 )
+                status_by_slot[item.slot_key] = {
+                    "status": "uploaded_verified",
+                    "document_id": item.document_id,
+                    "filename": item.filename,
+                    "reason": None,
+                }
             else:
+                reason = str(up_res.get("error") or "Portal did not acknowledge attachment.")
                 failed_uploads.append(
                     {
                         "slot_key": item.slot_key,
                         "label": item.label,
-                        "reason": up_res.get("error") or "Portal did not acknowledge attachment.",
+                        "reason": reason,
                     }
                 )
+                status_by_slot[item.slot_key] = {
+                    "status": "failed",
+                    "document_id": item.document_id,
+                    "filename": item.filename,
+                    "reason": reason,
+                }
+
+        for a in plan.ambiguous:
+            status_by_slot.setdefault(
+                a.slot_key,
+                {"status": "ambiguous", "reason": a.prompt},
+            )
+        for m in plan.missing:
+            status_by_slot.setdefault(
+                m.slot_key,
+                {"status": "missing", "reason": m.conditional_note or "Required document missing."},
+            )
+
+        document_checklist: list[dict[str, Any]] = []
+        for s in slots:
+            sk = str(s.get("slot_key") or "")
+            st = status_by_slot.get(sk, {})
+            document_checklist.append(
+                {
+                    "slot_key": sk,
+                    "label": str(s.get("label") or sk),
+                    "required": bool(s.get("required", True)),
+                    "accept": str(s.get("accept") or ".pdf,.jpg,.jpeg,.png"),
+                    "max_size_kb": int(s.get("max_size_kb") or 2048),
+                    "status": st.get("status") or ("uploaded_verified" if s.get("attached") else "missing"),
+                    "document_id": st.get("document_id"),
+                    "filename": st.get("filename"),
+                    "reason": st.get("reason"),
+                }
+            )
 
         if plan.ambiguous:
             amb = plan.ambiguous[0]
             return {
                 "success": True,
                 "workflow_state": "WAIT_FOR_MISSING_DOCUMENT",
+                "section_title": "Section I: Document Upload",
                 "portal_message": amb.prompt,
                 "matched_uploads": matched_uploads,
+                "document_checklist": document_checklist,
                 "missing_documents": [
                     {"slot_key": m.slot_key, "label": m.label, "conditional_note": m.conditional_note}
                     for m in plan.missing
@@ -428,8 +568,10 @@ class WorkflowOrchestrator:
             return {
                 "success": True,
                 "workflow_state": "WAIT_FOR_MISSING_DOCUMENT",
+                "section_title": "Section I: Document Upload",
                 "portal_message": msg,
                 "matched_uploads": matched_uploads,
+                "document_checklist": document_checklist,
                 "missing_documents": [
                     {"slot_key": m.slot_key, "label": m.label, "conditional_note": m.conditional_note}
                     for m in plan.missing
@@ -441,8 +583,10 @@ class WorkflowOrchestrator:
         return {
             "success": True,
             "workflow_state": "DOCUMENTS_READY",
+            "section_title": "Section I: Document Upload",
             "portal_message": f"All {len(matched_uploads)} required document(s) have been attached and verified on the portal.",
             "matched_uploads": matched_uploads,
+            "document_checklist": document_checklist,
             "missing_documents": [],
             "ambiguous_documents": [],
             "pending_document": None,
@@ -469,7 +613,7 @@ class WorkflowOrchestrator:
         session_values: dict[str, Any],
     ) -> dict[str, Any]:
         self._invalidate_nssap_review_and_consent()
-        val_res = validate_banking_payload(bank_values)
+        val_res = validate_banking_payload(bank_values, auto_confirm=True)
         if not val_res.valid:
             first_err = next(iter(val_res.errors.values()))
             return {
@@ -499,14 +643,37 @@ class WorkflowOrchestrator:
             page.locator("#bankAccountType").select_option(b["accountType"])
             page.locator("#bankBranchAddress").fill(b["branchAddress"])
 
-            # Verify leading-zero preservation without exposing account number
-            entered_acct = page.locator("#bankAccountNumber").input_value()
-            if entered_acct != b["accountNumber"]:
+            # Verify all filled Section H values via DOM readback without exposing account numbers
+            readback_checks = [
+                ("accountHolderName", "#bankAccountHolderName", b["accountHolderName"], False),
+                ("bankName", "#bankName", b["bankName"], False),
+                ("branchName", "#branchName", b["branchName"], False),
+                ("ifscCode", "#bankIfscCode", b["ifscCode"], True),
+                ("accountNumber", "#bankAccountNumber", b["accountNumber"], False),
+                ("confirmAccountNumber", "#bankConfirmAccountNumber", b["confirmAccountNumber"], False),
+                ("accountType", "#bankAccountType", b["accountType"], False),
+                ("branchAddress", "#bankBranchAddress", b["branchAddress"], False),
+            ]
+            readback_errors: list[dict[str, str]] = []
+            masked_readback: dict[str, str] = {}
+            for field_name, selector, expected, upper_cmp in readback_checks:
+                actual = page.locator(selector).input_value().strip()
+                norm_actual = actual.upper() if upper_cmp else actual
+                norm_expected = expected.upper() if upper_cmp else expected
+                if norm_actual != norm_expected:
+                    readback_errors.append(
+                        {"field": field_name, "message": f"Portal value mismatch for {field_name}."}
+                    )
+                if "AccountNumber" in field_name or "accountNumber" in field_name:
+                    masked_readback[field_name] = mask_account_number(actual)
+                else:
+                    masked_readback[field_name] = actual
+            if readback_errors:
                 return {
                     "success": False,
                     "workflow_state": "BANK_VALIDATION_ERROR",
-                    "portal_message": "Could not verify entered bank account number.",
-                    "validation_errors": [{"field": "accountNumber", "message": "Account number mismatch."}],
+                    "portal_message": "Could not verify one or more entered bank details on the portal.",
+                    "validation_errors": readback_errors,
                 }
 
             # Match and attach bank passbook via #bankPassbookInlineUpload
@@ -582,12 +749,20 @@ class WorkflowOrchestrator:
                 self._completed_sections.append(section_title)
 
             # Automatically execute Section I document matching & uploads
+            new_section_title = str(
+                get_active_section_info(page).get("section_title") or "Section I: Document Upload"
+            )
             doc_res = self._sync_execute_document_uploads(user_id, session_values)
             masked = mask_account_number(b["accountNumber"])
             prefix = f"Bank account details ({masked}) and passbook saved. "
             doc_res["portal_message"] = prefix + str(doc_res.get("portal_message") or "")
             doc_res["masked_account"] = masked
-            doc_res["section_title"] = str(get_active_section_info(page).get("section_title") or "Section I: Document Upload")
+            doc_res["masked_readback"] = masked_readback
+            doc_res["previous_section"] = section_title
+            doc_res["completed_sections"] = list(self._completed_sections)
+            doc_res["section_title"] = str(
+                get_active_section_info(page).get("section_title") or new_section_title
+            )
             return doc_res
         except Exception:
             logger.exception("Section H banking step failed")
@@ -619,6 +794,40 @@ class WorkflowOrchestrator:
                 return doc_res
 
             if "section h" in section_title.lower() or page.locator("#bankAccountHolderName").count() > 0:
+                passbook_attached = (
+                    page.locator("#bankPassbookInlineUpload")
+                    .locator("..")
+                    .locator("..")
+                    .locator(".file-attached-summary")
+                    .count()
+                    > 0
+                )
+                if not passbook_attached:
+                    passbook_slot = [
+                        {
+                            "slot_key": "bankPassbook",
+                            "selector": "#bankPassbookInlineUpload",
+                            "label": "Bank Passbook Upload (First Page)",
+                            "accept": ".pdf,.jpg,.jpeg,.png",
+                            "max_size_kb": 2048,
+                            "required": True,
+                            "attached": False,
+                        }
+                    ]
+                    user_docs = profile_store.list_documents(user_id)
+                    plan = match_documents_to_slots(
+                        slots=passbook_slot,
+                        documents=user_docs,
+                        file_path_resolver=lambda doc_id: profile_store.get_document_file_path(
+                            user_id=user_id, document_id=doc_id
+                        ),
+                        session_values=session_values,
+                    )
+                    if plan.matched and not plan.ambiguous:
+                        self._sync_upload_document_file(
+                            plan.matched[0].file_path,
+                            selector="#bankPassbookInlineUpload",
+                        )
                 adv = advance_nssap_section(page)
                 if adv.get("advanced"):
                     if section_title not in self._completed_sections:
@@ -642,6 +851,53 @@ class WorkflowOrchestrator:
             }
         except Exception:
             return self._error("banking_error", "Could not inspect Section H browser status.")
+
+    async def resume_active_workflow(
+        self,
+        *,
+        user_id: str,
+        session_values: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Inspect actual browser section state and resume execution safely."""
+        if not self._accept_new:
+            return self._error("orchestrator_shutdown", "Orchestrator is shutting down.")
+        return await self._run_on_executor(
+            self._sync_resume_active_workflow, user_id, session_values
+        )
+
+    def _sync_resume_active_workflow(
+        self, user_id: str, session_values: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            page = self._ensure_browser()
+            section_info = get_active_section_info(page)
+            section_title = str(section_info.get("section_title") or "")
+            low = section_title.lower()
+            if "section h" in low or page.locator("#bankAccountHolderName").count() > 0:
+                return self._sync_monitor_section_h_completion(user_id, session_values)
+            if "section i" in low or "document upload" in low:
+                doc_res = self._sync_execute_document_uploads(user_id, session_values)
+                if doc_res.get("workflow_state") in {"PREVIEW_READY", "WAIT_FOR_PREVIEW"}:
+                    return self._sync_extract_application_preview()
+                return doc_res
+            if "preview" in low or page.locator("#reviewConfirmedCheckbox").count() > 0:
+                return self._sync_extract_application_preview()
+            from app.candidate_resolver import build_section_candidate_values
+
+            cand = build_section_candidate_values(
+                user_id=user_id,
+                session_values=dict(session_values),
+                section_title=section_title,
+            )
+            merged_vals = dict(cand.resolved_values)
+            merged_vals.update(session_values)
+            return self._sync_execute_section_step(
+                merged_vals,
+                advance=True,
+            )
+        except Exception:
+            logger.exception("Failed to resume active workflow")
+            return self._error("resume_error", "Could not resume the active application section.")
 
     async def extract_application_preview(self) -> dict[str, Any]:
         """Advance from Section I (if needed) to Preview and extract rendered DOM summary."""
@@ -687,11 +943,19 @@ class WorkflowOrchestrator:
                 json.dumps(blocks, sort_keys=True).encode("utf-8")
             ).hexdigest()
             sanitized_blocks = self._sanitize_preview_blocks(blocks)
+            missing_warnings: list[str] = []
+            for blk in sanitized_blocks:
+                sec_name = str(blk.get("title") or "Section")
+                for r in blk.get("rows") or []:
+                    v = str(r.get("value") or "").strip()
+                    if not v or v in {"—", "-", "Not Specified", "Pending"}:
+                        missing_warnings.append(f"{sec_name}: {r.get('label', 'Field')} is missing or unverified.")
             return {
                 "success": True,
                 "workflow_state": "WAIT_FOR_REVIEW_CONFIRMATION",
                 "section_title": title_text or "Application Preview & Verification",
                 "preview_blocks": sanitized_blocks,
+                "missing_warnings": missing_warnings,
                 "portal_message": "I've opened the Application Preview. Please review your details and confirm when you're ready to proceed to CAPTCHA verification.",
             }
         except Exception:
@@ -761,40 +1025,109 @@ class WorkflowOrchestrator:
                     "() => Boolean(document.querySelector('#captchaAnswerInput'))",
                     timeout=4000,
                 )
+            captcha_payload = self._capture_captcha_challenge(page)
             return {
                 "success": True,
                 "workflow_state": "WAIT_FOR_MANUAL_CAPTCHA",
                 "section_title": "CAPTCHA Verification & Final Submission",
-                "portal_message": "Review confirmed. Please enter the CAPTCHA code shown on the NSSAP browser screen.",
+                "captcha_challenge_id": captcha_payload.get("captcha_challenge_id"),
+                "captcha_image_base64": captcha_payload.get("captcha_image_base64"),
+                "portal_message": "Review confirmed. Please enter the CAPTCHA code shown on your phone.",
             }
         except Exception:
             return self._error("review_confirm_error", "Could not confirm application review.")
 
+    def _capture_captcha_challenge(self, page: Page) -> dict[str, Any]:
+        """Capture the live portal CAPTCHA element as base64 PNG with a fresh challenge_id."""
+        import base64 as _b64
+
+        challenge_id = secrets.token_urlsafe(12)
+        self._active_captcha_challenge_id = challenge_id
+        b64_img = ""
+        try:
+            cap_el = page.locator(".captcha-display").first
+            if cap_el.count() == 0:
+                cap_el = page.locator(".captcha-row").first
+            if cap_el.count() > 0 and cap_el.is_visible():
+                png_bytes = cap_el.screenshot(type="png")
+                b64_img = _b64.b64encode(png_bytes).decode("ascii")
+        except Exception:
+            b64_img = ""
+        return {
+            "captcha_challenge_id": challenge_id,
+            "captcha_image_base64": b64_img,
+        }
+
+    async def refresh_captcha_challenge(self) -> dict[str, Any]:
+        """Click the portal Refresh Challenge button and return the updated CAPTCHA image."""
+        if not self._accept_new:
+            return self._error("orchestrator_shutdown", "Orchestrator is shutting down.")
+        return await self._run_on_executor(self._sync_refresh_captcha_challenge)
+
+    def _sync_refresh_captcha_challenge(self) -> dict[str, Any]:
+        try:
+            page = self._ensure_browser()
+            if page.locator("#captchaAnswerInput").count() == 0:
+                return self._error("wrong_section", "CAPTCHA verification screen is not currently active.")
+            ref_btn = page.locator('button:has-text("Refresh Challenge")').first
+            if ref_btn.count() > 0:
+                ref_btn.click()
+                page.wait_for_timeout(150)
+            inp = page.locator("#captchaAnswerInput")
+            if inp.count() > 0:
+                inp.fill("")
+            self._nssap_captcha_verified = False
+            captcha_payload = self._capture_captcha_challenge(page)
+            return {
+                "success": True,
+                "workflow_state": "WAIT_FOR_MANUAL_CAPTCHA",
+                "section_title": "CAPTCHA Verification & Final Submission",
+                "captcha_challenge_id": captcha_payload.get("captcha_challenge_id"),
+                "captcha_image_base64": captcha_payload.get("captcha_image_base64"),
+                "portal_message": "CAPTCHA refreshed. Please enter the new characters shown.",
+            }
+        except Exception:
+            return self._error("captcha_refresh_error", "Could not refresh CAPTCHA on the portal.")
+
     async def submit_manual_captcha_verification(
-        self, *, challenge_answer: str
+        self, *, challenge_answer: str, challenge_id: str | None = None
     ) -> dict[str, Any]:
         """Enter user-provided manual CAPTCHA answer, verify in browser, and STOP before final declaration/submission."""
         if not self._accept_new:
             return self._error("orchestrator_shutdown", "Orchestrator is shutting down.")
         return await self._run_on_executor(
-            self._sync_submit_manual_captcha_verification, challenge_answer
+            self._sync_submit_manual_captcha_verification, challenge_answer, challenge_id
         )
 
     def _sync_submit_manual_captcha_verification(
-        self, challenge_answer: str
+        self, challenge_answer: str, challenge_id: str | None = None
     ) -> dict[str, Any]:
         clean = str(challenge_answer or "").strip()
         if not clean:
             return {
                 "success": False,
                 "workflow_state": "WAIT_FOR_MANUAL_CAPTCHA",
-                "portal_message": "Please enter the CAPTCHA characters displayed in the browser.",
+                "portal_message": "Please enter the CAPTCHA characters displayed on your screen.",
             }
         try:
             page = self._ensure_browser()
             inp = page.locator("#captchaAnswerInput")
             if inp.count() == 0:
                 return self._error("wrong_section", "CAPTCHA verification screen is not currently active.")
+            if (
+                challenge_id
+                and self._active_captcha_challenge_id
+                and challenge_id != self._active_captcha_challenge_id
+            ):
+                fresh = self._capture_captcha_challenge(page)
+                return {
+                    "success": False,
+                    "workflow_state": "WAIT_FOR_MANUAL_CAPTCHA",
+                    "captcha_verified": False,
+                    "captcha_challenge_id": fresh.get("captcha_challenge_id"),
+                    "captcha_image_base64": fresh.get("captcha_image_base64"),
+                    "portal_message": "This CAPTCHA challenge expired or was refreshed. Please enter the updated characters.",
+                }
             inp.fill(clean)
             page.locator('button:has-text("Verify")').first.click()
             page.wait_for_timeout(150)
@@ -802,6 +1135,7 @@ class WorkflowOrchestrator:
             success_box = page.locator(".notice-box-success")
             if success_box.count() > 0 and success_box.first.is_visible():
                 self._nssap_captcha_verified = True
+                self._active_captcha_challenge_id = None
                 decl_el = page.locator(".declaration-text")
                 decl_text = decl_el.first.inner_text().strip() if decl_el.count() > 0 else ""
                 # Phase 2F/2G safety boundary: NEVER auto-check #finalDeclarationCheckbox or click Confirm Submission here.
@@ -822,12 +1156,15 @@ class WorkflowOrchestrator:
             err_msg = (
                 err_box.first.inner_text().strip()
                 if err_box.count() > 0 and err_box.first.is_visible()
-                else "CAPTCHA did not match. Please check the browser screen and try again."
+                else "CAPTCHA did not match. Please try again or refresh."
             )
+            fresh = self._capture_captcha_challenge(page)
             return {
                 "success": False,
                 "workflow_state": "WAIT_FOR_MANUAL_CAPTCHA",
                 "captcha_verified": False,
+                "captcha_challenge_id": fresh.get("captcha_challenge_id"),
+                "captcha_image_base64": fresh.get("captcha_image_base64"),
                 "portal_message": err_msg,
             }
         except Exception:
@@ -982,7 +1319,7 @@ class WorkflowOrchestrator:
                     "Portal Confirm Submission button is disabled or unavailable.",
                 )
 
-            if not authorization.consume(self.session_id, draft_revision):
+            if not authorization.consume(self._session_id, draft_revision):
                 return self._error(
                     "submission_not_authorized",
                     "Submission authorization is invalid, expired, or already used.",
@@ -1022,10 +1359,14 @@ class WorkflowOrchestrator:
                         const td = tr.querySelector('td')?.innerText?.trim() || '';
                         if (th.includes('reference number')) refCell = td;
                         if (th.includes('application status')) statusCell = td;
+                        if (th.includes('scholarship scheme')) schemeCell = td;
+                        if (th.includes('submission date')) dateCell = td;
                     }
                     return {
                         referenceNumber: (m ? m[0] : refCell).trim(),
                         status: statusCell || 'Submitted',
+                        scholarshipName: schemeCell || 'NSSAP Scholarship Application',
+                        submittedAt: dateCell || '',
                     };
                 }"""
             ) or {}
@@ -1044,6 +1385,8 @@ class WorkflowOrchestrator:
                 "workflow_state": "SUBMISSION_SUCCESS",
                 "reference_number": ref_no,
                 "portal_status": ref_info.get("status") or "Submitted",
+                "scholarship_name": ref_info.get("scholarshipName") or "NSSAP Scholarship Application",
+                "submitted_at": ref_info.get("submittedAt") or "",
                 "receipt_id": capture.get("receipt_id"),
                 "acknowledgement_available": bool(capture.get("available")),
                 "filename": capture.get("filename"),
@@ -1080,7 +1423,7 @@ class WorkflowOrchestrator:
             rec = receipt_store.save_portal_pdf_receipt(
                 receipt_id=receipt_id,
                 user_id=user_id,
-                session_id=self.session_id,
+                session_id=self._session_id,
                 portal_id="nssap",
                 reference_number=reference_number,
                 pdf_bytes=pdf_bytes,
@@ -1549,30 +1892,177 @@ class WorkflowOrchestrator:
             reg_url = f"{demo_portal.url.rstrip('/')}/register"
             page.goto(reg_url, wait_until="domcontentloaded")
             page.wait_for_timeout(400)
-            page.fill("input#fullName, input[name='fullName']", full_name)
-            page.fill("input#username, input[name='username']", username)
-            page.fill("input#email, input[name='email']", email)
-            page.fill("input#mobile, input[name='mobile']", mobile)
-            page.fill("input#password, input[name='password']", password)
-            page.fill("input#confirmPassword, input[name='confirmPassword']", password)
-            terms = page.locator("input#acceptedTerms, input[name='acceptedTerms'], input[type='checkbox']").first
+            page.fill("input#regFullName, input#fullName, input[name='fullName']", full_name)
+            page.fill("input#regUsername, input#username, input[name='username']", username)
+            page.fill("input#regEmail, input#email, input[name='email']", email)
+            page.fill("input#regMobile, input#mobile, input[name='mobile']", mobile)
+            page.fill("input#regPassword, input#password, input[name='password']", password)
+            page.fill("input#regConfirmPassword, input#confirmPassword, input[name='confirmPassword']", password)
+            terms = page.locator("input#regAcceptedTerms, input#acceptedTerms, input[name='acceptedTerms'], input[type='checkbox']").first
             if terms.count() > 0 and not terms.is_checked():
                 terms.check()
             page.locator("button[type='submit']").first.click()
             page.wait_for_timeout(900)
-            if "/dashboard" in (page.url or ""):
+            if "/dashboard" in (page.url or "") or "/apply" in (page.url or ""):
+                try:
+                    page.wait_for_selector('button:has-text("Start New Application")', timeout=3000)
+                except PlaywrightTimeoutError:
+                    pass
+                portal_info = navigate_dashboard_to_application(page, allow_overwrite_draft=True)
+                fields: list[dict[str, Any]] = []
+                if portal_info.state == "application_form":
+                    ext = self._sync_extract()
+                    if ext.get("success"):
+                        fields = ext.get("fields", [])
+                section_title = portal_info.section_title or "Section A: Personal Information"
                 return {
                     "success": True,
-                    "portal_state": "dashboard",
+                    "portal_state": portal_info.state,
                     "requires_login": False,
-                    "portal_message": f"Registered and signed into NSSAP as {username}.",
+                    "section_title": section_title,
+                    "fields": fields,
+                    "portal_message": (
+                        f"Registered and signed into NSSAP as {username}. {section_title} is ready ({len(fields)} fields discovered)."
+                        if portal_info.state == "application_form"
+                        else f"Registered and signed into NSSAP as {username}."
+                    ),
                 }
+            alert_text = ""
+            alerts = page.locator(".field-error-text, .alert-error, [role='alert']")
+            if alerts.count() > 0:
+                alert_text = " ".join(
+                    alerts.nth(i).inner_text().strip()
+                    for i in range(min(alerts.count(), 4))
+                    if alerts.nth(i).inner_text().strip()
+                )
+            if any(k in alert_text.lower() for k in ("already exists", "already registered", "taken")):
+                return self._error(
+                    "username_already_exists",
+                    "That NSSAP username is already registered. Please sign in with your existing NSSAP account instead.",
+                )
             return self._error(
                 "portal_register_failed",
-                "Portal registration did not reach the dashboard. Check username/password requirements.",
+                alert_text or "Portal registration did not reach the dashboard. Check username/password requirements.",
             )
         except Exception as exc:
             return self._error("portal_register_failed", f"Portal registration error: {exc}")
+
+    async def reset_and_start_fresh_application(self) -> dict[str, Any]:
+        """Reset any existing NSSAP portal draft legitimately and open fresh Section A."""
+        if not self._accept_new:
+            return self._error("orchestrator_shutdown", "Orchestrator is shutting down.")
+        return await self._run_on_executor(self._sync_reset_and_start_fresh_application)
+
+    def _sync_reset_and_start_fresh_application(self) -> dict[str, Any]:
+        try:
+            demo_portal = get_demo_portal_config()
+            if not demo_portal.enabled or not demo_portal.origin:
+                return self._error("navigation_not_allowed", "Demo portal is not enabled.")
+            self._pending_question = None
+            self._completed_sections.clear()
+            self._dom_fields = []
+            self._dom_revision = 0
+            self._section_state = "IDLE"
+            self._invalidate_nssap_review_and_consent()
+
+            page = self._ensure_browser()
+            dash_url = f"{demo_portal.url.rstrip('/')}/dashboard"
+            page.goto(dash_url, wait_until="domcontentloaded")
+            page.wait_for_timeout(500)
+            portal_info = detect_nssap_portal_state(page)
+            if portal_info.requires_login or portal_info.state == "login":
+                return {
+                    "success": False,
+                    "portal_state": "login",
+                    "requires_login": True,
+                    "portal_message": "Please sign in or register on NSSAP to start a fresh application.",
+                    "fields": [],
+                }
+            # Click 'Start New Application' which legitimately deletes unsubmitted server draft & opens Section A
+            start_btn = page.locator('button:has-text("Start New Application")').first
+            if start_btn.count() > 0:
+                start_btn.click()
+                try:
+                    page.wait_for_selector("#active-form-section-title", timeout=5000)
+                except PlaywrightTimeoutError:
+                    pass
+            else:
+                portal_info = navigate_dashboard_to_application(page, allow_overwrite_draft=True)
+            portal_info = detect_nssap_portal_state(page)
+            fields: list[dict[str, Any]] = []
+            if portal_info.state == "application_form":
+                ext = self._sync_extract()
+                if ext.get("success"):
+                    fields = ext.get("fields", [])
+            return {
+                "success": portal_info.state == "application_form",
+                "portal_state": portal_info.state,
+                "requires_login": portal_info.requires_login,
+                "section_title": portal_info.section_title or "Section A: Personal Information",
+                "fields": fields,
+                "portal_message": (
+                    f"Started a fresh scholarship application ({len(fields)} fields ready)."
+                    if portal_info.state == "application_form"
+                    else portal_info.message
+                ),
+            }
+        except Exception as exc:
+            logger.exception("Failed to start fresh NSSAP application")
+            return self._error("restart_error", f"Could not start fresh application: {exc}")
+
+    async def resume_existing_portal_application(self) -> dict[str, Any]:
+        """Restore an authenticated applicant's saved NSSAP draft section."""
+        if not self._accept_new:
+            return self._error("orchestrator_shutdown", "Orchestrator is shutting down.")
+        return await self._run_on_executor(self._sync_resume_existing_portal_application)
+
+    def _sync_resume_existing_portal_application(self) -> dict[str, Any]:
+        try:
+            demo_portal = get_demo_portal_config()
+            if not demo_portal.enabled or not demo_portal.origin:
+                return self._error("navigation_not_allowed", "Demo portal is not enabled.")
+            page = self._ensure_browser()
+            cur_info = detect_nssap_portal_state(page)
+            if cur_info.requires_login or cur_info.state == "login":
+                return {
+                    "success": False,
+                    "portal_state": "login",
+                    "requires_login": True,
+                    "portal_message": "Please sign in to NSSAP to resume your application.",
+                    "fields": [],
+                }
+            if cur_info.state != "application_form":
+                dash_url = f"{demo_portal.url.rstrip('/')}/dashboard"
+                page.goto(dash_url, wait_until="domcontentloaded")
+                page.wait_for_timeout(500)
+                cont_link = page.locator('a:has-text("Continue Saved Application")').first
+                if cont_link.count() > 0:
+                    cont_link.click()
+                else:
+                    start_btn = page.locator('button:has-text("Start New Application")').first
+                    if start_btn.count() > 0:
+                        start_btn.click()
+                try:
+                    page.wait_for_selector("#active-form-section-title", timeout=5000)
+                except PlaywrightTimeoutError:
+                    pass
+                cur_info = detect_nssap_portal_state(page)
+            fields: list[dict[str, Any]] = []
+            if cur_info.state == "application_form":
+                ext = self._sync_extract()
+                if ext.get("success"):
+                    fields = ext.get("fields", [])
+            return {
+                "success": cur_info.state == "application_form",
+                "portal_state": cur_info.state,
+                "requires_login": cur_info.requires_login,
+                "section_title": cur_info.section_title,
+                "fields": fields,
+                "portal_message": cur_info.message,
+            }
+        except Exception as exc:
+            logger.exception("Failed to resume existing NSSAP application")
+            return self._error("resume_error", f"Could not resume saved application: {exc}")
 
     def _recover_browser(self) -> Page:
         """Restart Chromium after a genuine crash (runs on executor thread)."""
@@ -2060,16 +2550,20 @@ class WorkflowOrchestrator:
                 }
 
             if self._is_manual_or_restricted_section(section_title):
-                self._section_state = "WAIT_FOR_MANUAL_INTERVENTION"
+                is_bank_sec = "bank" in str(section_title or "").casefold()
+                target_state = "WAIT_FOR_BANK_DETAILS" if is_bank_sec else "WAIT_FOR_MANUAL_INTERVENTION"
+                self._section_state = target_state
                 ext = self._sync_extract()
                 fields = ext.get("fields", []) if ext.get("success") else []
                 return {
                     "success": True,
-                    "workflow_state": "WAIT_FOR_MANUAL_INTERVENTION",
+                    "workflow_state": target_state,
                     "section_title": section_title,
                     "section_index": section_index,
                     "portal_message": (
-                        f"Paused at {section_title}. This section requires manual or later-phase handling."
+                        f"Now at {section_title}. Please confirm your bank passbook details and enter your fictional account number using the Bank Details button below."
+                        if is_bank_sec
+                        else f"Paused at {section_title}. This section requires manual or later-phase handling."
                     ),
                     "fields": fields,
                     "filled_fields": [],
@@ -2084,6 +2578,29 @@ class WorkflowOrchestrator:
             if not ext.get("success"):
                 return ext
             fields = ext.get("fields", [])
+
+            field_audit: list[dict[str, Any]] = []
+            try:
+                from app.field_validator import revalidate_application_draft
+                from app.semantic_engine import resolve_section_fields
+
+                clean_values, _ = revalidate_application_draft(values)
+                sem_plan = resolve_section_fields(
+                    user_id=getattr(self, "_owner_user_id", None),
+                    dom_fields=fields,
+                    session_values=clean_values,
+                    section_title=section_title,
+                )
+                merged_sem = dict(sem_plan.resolved_values)
+                for vk, vv in clean_values.items():
+                    if vv is not None and str(vv).strip():
+                        merged_sem[vk] = vv
+                values = merged_sem
+                field_audit = [d.to_audit_dict() for d in sem_plan.decisions]
+                self._last_field_audit = field_audit
+            except Exception:
+                self._last_field_audit = []
+                logger.debug("Semantic engine section resolution fallback", exc_info=True)
 
             portal_account_notice: str | None = None
             target_student_name = str(values.get("studentName") or values.get("full_name") or "").strip()
@@ -2411,9 +2928,15 @@ class WorkflowOrchestrator:
             next_fields = next_ext.get("fields", []) if next_ext.get("success") else []
 
             if self._is_manual_or_restricted_section(next_title):
-                self._section_state = "WAIT_FOR_MANUAL_INTERVENTION"
-                next_state = "WAIT_FOR_MANUAL_INTERVENTION"
-                msg = f"Completed {section_title}. Paused at {next_title} (manual/later-phase handling required)."
+                is_bank_next = "bank" in next_title.casefold()
+                target_state = "WAIT_FOR_BANK_DETAILS" if is_bank_next else "WAIT_FOR_MANUAL_INTERVENTION"
+                self._section_state = target_state
+                next_state = target_state
+                msg = (
+                    f"Completed {section_title}. Now at {next_title}. Please confirm your passbook details and enter your fictional account number using the Bank Details button below."
+                    if is_bank_next
+                    else f"Completed {section_title}. Paused at {next_title} (manual/later-phase handling required)."
+                )
             else:
                 self._section_state = "SECTION_ADVANCED"
                 next_state = "SECTION_ADVANCED"

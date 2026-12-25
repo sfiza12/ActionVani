@@ -104,21 +104,22 @@ def section_to_context(section_title: str | None) -> str:
     return "general"
 
 
-def decompose_address(raw_address: str) -> dict[str, str]:
-    """Conservatively extract unambiguous address parts without fabricating missing ones."""
-    text = " ".join(str(raw_address or "").split())
-    if not text:
-        return {}
+def decompose_address(raw_address: str, *, applicant_name: str | None = None) -> dict[str, str]:
+    """Decompose a composite residential address into NSSAP address components."""
+    parts = _semantic_decompose_address(raw_address, applicant_name=applicant_name)
     out: dict[str, str] = {}
-    if m := re.search(r"\b(\d{6})\b", text):
-        out["commPinCode"] = m.group(1)
-    low = text.casefold()
-    for state in _INDIAN_STATES:
-        if re.search(rf"\b{re.escape(state.casefold())}\b", low):
-            out["commState"] = state
-            break
-    if m := re.match(r"^(?:#|No\.?\s*)?([A-Za-z0-9/\-]{1,12})\s*,\s*(.+)$", text):
-        out["commHouseNumber"] = m.group(1).strip()
+    if parts.get("house_number"):
+        out["commHouseNumber"] = parts["house_number"].lstrip("#").strip()
+    if parts.get("street"):
+        out["commStreet"] = parts["street"]
+    if parts.get("city"):
+        out["commVillageCity"] = parts["city"]
+    if parts.get("district"):
+        out["commDistrict"] = parts["district"]
+    if parts.get("state"):
+        out["commState"] = parts["state"]
+    if parts.get("pin_code"):
+        out["commPinCode"] = parts["pin_code"]
     return out
 
 
@@ -270,7 +271,13 @@ def build_section_candidate_values(
             result.candidates.append(cand)
             if not is_verified:
                 result.unverified_candidates.append(
-                    {"field": target_key, "document_id": doc_id, "document_type": doc_type}
+                    {
+                        "field": target_key,
+                        "value": val,
+                        "document_id": doc_id,
+                        "filename": doc_name,
+                        "document_type": doc_type,
+                    }
                 )
                 return
             if target_key in session_values and str(session_values.get(target_key) or "").strip():
@@ -313,17 +320,19 @@ def build_section_candidate_values(
 
         if context == "class_10" and acad_level == "class_10":
             _consider("tenthBoardName", "board_university", "class_10")
-            _consider("tenthRollNumber", ("roll_number", "registration_number"), "class_10")
+            _consider("tenthRollNumber", ("roll_number", "registration_number", "register_number", "seat_number"), "class_10")
             _consider("tenthMaxMarks", ("maximum_marks", "max_marks"), "class_10")
             _consider("tenthMarksObtained", ("marks_obtained", "total_marks"), "class_10")
+            _consider("tenthPercentage", "percentage", "class_10")
             _consider("tenthYearOfPassing", "year_of_passing", "class_10")
             _consider("tenthSchoolName", ("school_name", "institution_name"), "class_10")
             _consider("tenthResultStatus", "result_status", "class_10")
         elif context == "class_12" and acad_level == "class_12":
             _consider("twelfthBoard", "board_university", "class_12")
-            _consider("twelfthRollNumber", ("roll_number", "registration_number"), "class_12")
+            _consider("twelfthRollNumber", ("roll_number", "registration_number", "register_number", "seat_number"), "class_12")
             _consider("twelfthMaxMarks", ("maximum_marks", "max_marks"), "class_12")
             _consider("twelfthMarksObtained", ("marks_obtained", "total_marks"), "class_12")
+            _consider("twelfthPercentage", "percentage", "class_12")
             _consider("twelfthYearOfPassing", "year_of_passing", "class_12")
             _consider("twelfthSchoolName", ("school_name", "institution_name"), "class_12")
             _consider("twelfthStream", "stream", "class_12")
@@ -340,6 +349,7 @@ def build_section_candidate_values(
             _consider("familyMotherName", "mother_name", "family")
             _consider("totalAnnualFamilyIncome", "annual_income", "family")
             _consider("incomeCertificateNumber", "certificate_number", "family")
+            _consider("issuingAuthority", "issuing_authority", "family")
             _consider("issueDate", "date_of_issue", "family")
         elif context == "personal":
             _consider("studentName", ("full_name", "applicant_name"), "personal")
@@ -352,6 +362,11 @@ def build_section_candidate_values(
             _consider("annualFamilyIncome", "annual_income", "personal")
             _consider("domicileState", "domicile_state", "personal")
             _consider("disabilityPercentage", "disability_percentage", "personal")
+            if doc_type in ("caste_certificate", "income_certificate"):
+                _consider("casteCertificateNumber", "certificate_number", "personal")
+            if doc_type == "disability_certificate":
+                _consider("disabilityCertificateNumber", "certificate_number", "personal")
+                _consider("disabilityType", "disability_type", "personal")
             if (
                 doc_verified
                 and (
@@ -365,6 +380,7 @@ def build_section_candidate_values(
             _consider("contactMobile", "phone", "address")
             raw_addr, _, addr_ver = _doc_field_value(extracted, "address")
             if raw_addr and (doc_verified or addr_ver):
+                result.resolved_values.setdefault("address", raw_addr)
                 for part_k, part_v in decompose_address(raw_addr).items():
                     result.resolved_values.setdefault(part_k, part_v)
 
@@ -415,6 +431,9 @@ def build_section_candidate_values(
         if context == "address":
             addr_meta = profile_fields.get("address")
             if isinstance(addr_meta, dict) and addr_meta.get("verified") and not addr_meta.get("conflict"):
+                raw_prof_addr = str(addr_meta.get("value") or "").strip()
+                if raw_prof_addr:
+                    result.resolved_values.setdefault("address", raw_prof_addr)
                 name_meta = profile_fields.get("full_name")
                 applicant_name = str(name_meta.get("value") or "") if isinstance(name_meta, dict) else None
                 parts = _semantic_decompose_address(
@@ -484,4 +503,136 @@ def build_section_candidate_values(
             if parts.get("city"):
                 result.resolved_values.setdefault("institutionDistrict", parts["city"])
 
+    # Compute missing percentages deterministically from verified marks obtained & max marks
+    for obt_k, max_k, pct_k in (
+        ("tenthMarksObtained", "tenthMaxMarks", "tenthPercentage"),
+        ("twelfthMarksObtained", "twelfthMaxMarks", "twelfthPercentage"),
+    ):
+        if pct_k not in result.resolved_values and obt_k in result.resolved_values and max_k in result.resolved_values:
+            try:
+                obt_v = float(str(result.resolved_values[obt_k]).strip())
+                max_v = float(str(result.resolved_values[max_k]).strip())
+                if max_v > 0 and 0 <= obt_v <= max_v:
+                    result.resolved_values[pct_k] = f"{(obt_v / max_v) * 100.0:.2f}"
+            except ValueError:
+                pass
+
     return result
+
+
+def resolve_pending_field_from_documents(
+    *,
+    user_id: str | None,
+    pending_field: str,
+    section_title: str | None,
+    session_values: dict[str, Any] | None = None,
+    target_scheme: str = "ssp",
+) -> str | None:
+    """On-demand contextual retrieval of a specific missing field from verified documents."""
+    if not user_id or not pending_field or is_sensitive_field_identifier(pending_field):
+        return None
+    res = build_section_candidate_values(
+        user_id=user_id,
+        session_values=session_values or {},
+        section_title=section_title,
+        target_scheme=target_scheme,
+    )
+    val = res.resolved_values.get(pending_field)
+    if val is not None and str(val).strip():
+        return str(val).strip()
+    return None
+
+
+def resolve_pending_field_candidates(
+    *,
+    user_id: str | None,
+    pending_field: str,
+    section_title: str | None,
+    session_values: dict[str, Any] | None = None,
+    target_scheme: str = "ssp",
+    allow_reextract: bool = False,
+) -> dict[str, Any]:
+    """Retrieve verified value or unverified uploaded-document candidates for *pending_field*.
+
+    When *allow_reextract* is True and neither verified nor unverified candidates
+    provide a clean match, performs bounded on-demand re-extraction on up to 3
+    existing unverified documents without overwriting verified data.
+    """
+    if not user_id or not pending_field or is_sensitive_field_identifier(pending_field):
+        return {"verified_value": None, "unverified_candidates": []}
+
+    res = build_section_candidate_values(
+        user_id=user_id,
+        session_values=session_values or {},
+        section_title=section_title,
+        target_scheme=target_scheme,
+    )
+    verified_val = res.resolved_values.get(pending_field)
+    if verified_val is not None and str(verified_val).strip():
+        return {"verified_value": str(verified_val).strip(), "unverified_candidates": []}
+
+    unver = [
+        c
+        for c in res.unverified_candidates
+        if c.get("field") == pending_field and str(c.get("value") or "").strip()
+    ]
+
+    if not unver and allow_reextract:
+        try:
+            docs = profile_store.list_documents(user_id)
+            reprocessed = 0
+            for doc in docs:
+                if reprocessed >= 3:
+                    break
+                if doc.get("verified"):
+                    continue
+                doc_id = str(doc.get("document_id") or "")
+                if not doc_id:
+                    continue
+                try:
+                    profile_store.reprocess_document(user_id=user_id, document_id=doc_id)
+                    reprocessed += 1
+                except Exception:
+                    continue
+            if reprocessed > 0:
+                res2 = build_section_candidate_values(
+                    user_id=user_id,
+                    session_values=session_values or {},
+                    section_title=section_title,
+                    target_scheme=target_scheme,
+                )
+                v2 = res2.resolved_values.get(pending_field)
+                if v2 is not None and str(v2).strip():
+                    return {"verified_value": str(v2).strip(), "unverified_candidates": []}
+                unver = [
+                    c
+                    for c in res2.unverified_candidates
+                    if c.get("field") == pending_field and str(c.get("value") or "").strip()
+                ]
+        except Exception:
+            pass
+
+    # Deduplicate by normalized value, preferring Aadhaar / Disability / Caste / Marks Card order
+    _PRIORITY = {
+        "aadhaar": 0,
+        "DocumentType.AADHAAR": 0,
+        "disability_certificate": 1,
+        "DocumentType.DISABILITY_CERTIFICATE": 1,
+        "bonafide_certificate": 2,
+        "DocumentType.BONAFIDE_CERTIFICATE": 2,
+        "caste_certificate": 3,
+        "DocumentType.CASTE_CERTIFICATE": 3,
+        "income_certificate": 4,
+        "DocumentType.INCOME_CERTIFICATE": 4,
+        "marks_card": 5,
+        "DocumentType.MARKS_CARD": 5,
+    }
+    unver.sort(key=lambda c: _PRIORITY.get(str(c.get("document_type") or ""), 9))
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for c in unver:
+        v_key = str(c.get("value") or "").strip().casefold()
+        if v_key and v_key not in seen:
+            seen.add(v_key)
+            deduped.append(c)
+    return {"verified_value": None, "unverified_candidates": deduped}

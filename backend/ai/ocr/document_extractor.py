@@ -355,10 +355,10 @@ def normalize_year_of_birth(raw_value: str) -> Optional[str]:
     return None
 
 
-def normalize_id_number(raw_value: str) -> Optional[str]:
+def normalize_id_number(raw_value: str, *, mask_aadhaar: bool = True) -> Optional[str]:
     """
     Normalize identification / Aadhaar / certificate numbers.
-    Masks middle digits if Aadhaar-like 12-digit number (XXXX XXXX 1234).
+    Masks middle digits if Aadhaar-like 12-digit number (XXXX XXXX 1234) when mask_aadhaar=True.
     Rejects instruction-like prose or values without any digits.
     """
     clean = raw_value.strip()
@@ -373,7 +373,7 @@ def normalize_id_number(raw_value: str) -> Optional[str]:
     digits = re.sub(r"\D", "", clean)
     if not digits:
         return None
-    if len(digits) == 12:
+    if mask_aadhaar and len(digits) == 12:
         return f"XXXX XXXX {digits[-4:]}"
     if len(clean) >= 4:
         return clean
@@ -854,6 +854,10 @@ class DocumentInformationExtractor:
             secondary_types=secondary_types,
             extracted_fields=extracted_fields,
         )
+        self._preserve_unfamiliar_label_values(
+            full_text=full_text,
+            extracted_fields=extracted_fields,
+        )
 
         avg_conf = (sum(visual_confidences) / len(visual_confidences)) if visual_confidences else None
         if avg_conf is not None:
@@ -872,6 +876,63 @@ class DocumentInformationExtractor:
             detected_document_type=detected_type.value,
             category_mismatch_message=category_mismatch_message,
         )
+
+    @staticmethod
+    def _preserve_unfamiliar_label_values(
+        full_text: str,
+        extracted_fields: Dict[str, ExtractedField],
+    ) -> None:
+        """Preserve clean unfamiliar Label: Value pairs for contextual retrieval."""
+        if not full_text:
+            return
+        known_values_low = {
+            str(ef.value).strip().casefold()
+            for ef in extracted_fields.values()
+            if ef and ef.value
+        }
+        sensitive_label_re = re.compile(
+            r"\b(?:aadhaar|aadhar|vid|pan|account\s*no|account\s*number|ifsc|pin|otp|password)\b",
+            re.IGNORECASE,
+        )
+        added = 0
+        for raw_line in full_text.splitlines():
+            if added >= 12:
+                break
+            line = " ".join(raw_line.split()).strip()
+            if not line or len(line) > 120 or ":" not in line:
+                continue
+            label_part, val_part = line.split(":", 1)
+            label_clean = label_part.strip(" .-•\t")
+            val_clean = val_part.strip(" .-•\t")
+            if (
+                not label_clean
+                or not val_clean
+                or len(label_clean) < 3
+                or len(label_clean) > 40
+                or len(val_clean) < 2
+                or len(val_clean) > 80
+            ):
+                continue
+            if sensitive_label_re.search(label_clean):
+                continue
+            if re.search(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b|\b\d{9,18}\b", val_clean):
+                continue
+            if val_clean.casefold() in known_values_low:
+                continue
+            slug = re.sub(r"[^a-z0-9]+", "_", label_clean.lower()).strip("_")
+            if not slug or len(slug) < 3:
+                continue
+            key = f"extra_{slug}"
+            if key in extracted_fields or slug in extracted_fields:
+                continue
+            extracted_fields[key] = ExtractedField(
+                field_name=key,
+                value=val_clean,
+                confidence=None,
+                bounding_box=None,
+            )
+            known_values_low.add(val_clean.casefold())
+            added += 1
 
     @staticmethod
     def _set_if_missing_or_noisy(
@@ -911,7 +972,7 @@ class DocumentInformationExtractor:
                 if re.match(r"^(?:ph|tel|phone|fax|email|principal|and\s+address|sl\.?\s*no|obtained)\b", val, re.IGNORECASE):
                     extracted_fields.pop(bad_key, None)
 
-        # Strip watermark noise from name fields (e.g., repeated BOARD strings)
+        # Strip watermark noise from name fields (e.g., repeated BOARD strings or trailing RD)
         for nk in ("full_name", "father_name", "mother_name"):
             if nk in extracted_fields:
                 cleaned = re.sub(
@@ -919,6 +980,7 @@ class DocumentInformationExtractor:
                     "",
                     extracted_fields[nk].value,
                 ).strip(" :,-")
+                cleaned = re.sub(r"([A-Z]{3,})RD$", r"\1", cleaned).strip(" :,-")
                 if len(cleaned) >= 2:
                     extracted_fields[nk] = ExtractedField(
                         field_name=nk,
@@ -946,10 +1008,15 @@ class DocumentInformationExtractor:
                         break
             if m := re.search(r"Address\s*[:\-]?\s*(.+?)(?=\b\d{4}\s+\d{4}\s+\d{4}\b|\bVID\b|$)", full_text, re.IGNORECASE | re.DOTALL):
                 addr_lines = [
-                    re.sub(r"^[\d\{\[\]\(\)\"\s]+", "", ln).strip()
+                    re.sub(r"^(?:\d{1,2}\s+|[\{\[\]\(\)\"\s]+)", "", ln).strip()
                     for ln in m.group(1).splitlines()
                 ]
-                addr_clean = ", ".join(ln for ln in addr_lines if ln and len(ln) > 1)
+                filtered_addr = [
+                    re.sub(r"\bZnd\b", "2nd", ln, flags=re.IGNORECASE)
+                    for ln in addr_lines
+                    if ln and len(ln) > 1 and ln.lower() not in {"eanti"}
+                ]
+                addr_clean = ", ".join(filtered_addr)
                 if len(addr_clean) >= 8:
                     self._set_if_missing_or_noisy(extracted_fields, "address", addr_clean, overwrite=True)
 
@@ -962,8 +1029,64 @@ class DocumentInformationExtractor:
             elif "date_of_birth" in extracted_fields and "date of birth" not in full_text.lower() and "date_of birth" not in full_text.lower():
                 extracted_fields.pop("date_of_birth", None)
 
-            if m := re.search(r"(?:Register|Reg\.?)\s*No\.?[^\w]{0,12}(\d{6,14})", full_text, re.IGNORECASE):
-                self._set_if_missing_or_noisy(extracted_fields, "roll_number", m.group(1), overwrite=True)
+            # Match Register / Regiater / Roll / Seat No. without truncating leading digits
+            _id_val_re = r"\b([A-Z0-9][A-Z0-9/\-]{3,23})\b"
+            _sep_re = r"(?:(?:\s*(?:No\.?|Number))?[^\w\n]{0,16}|[^\n]{0,16}?\n)\s*"
+            roll_val: Optional[str] = None
+            reg_val: Optional[str] = None
+            if m := re.search(
+                rf"(?:Roll|Seat){_sep_re}{_id_val_re}",
+                full_text,
+                re.IGNORECASE,
+            ):
+                cand = m.group(1).strip()
+                if re.search(r"\d{4,}", cand) and not re.match(r"^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", cand, re.IGNORECASE):
+                    roll_val = cand
+            if m := re.search(
+                rf"(?:Regi[sa]t(?:er|ration)|Reg\.?){_sep_re}{_id_val_re}",
+                full_text,
+                re.IGNORECASE,
+            ):
+                cand = m.group(1).strip()
+                if re.search(r"\d{4,}", cand) and not re.match(r"^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", cand, re.IGNORECASE):
+                    reg_val = cand
+            if not roll_val and not reg_val:
+                for idx, ln in enumerate(lines):
+                    if re.search(r"(?:Regi[sa]t(?:er|ration)|(?:Reg\.?|Roll|Seat)\s*No)", ln, re.IGNORECASE):
+                        search_indices = [idx + 1, idx + 2, idx + 3, idx - 1, idx - 2, idx - 3]
+                        for s_idx in search_indices:
+                            if 0 <= s_idx < len(lines):
+                                if dm := re.search(r"\b([A-Z0-9][A-Z0-9/\-]{4,23})\b", lines[s_idx]):
+                                    cand = dm.group(1).strip()
+                                    if re.search(r"\d{4,}", cand) and not re.match(r"^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", cand, re.IGNORECASE):
+                                        reg_val = cand
+                                        break
+                        if reg_val:
+                            break
+            if roll_val:
+                self._set_if_missing_or_noisy(extracted_fields, "roll_number", roll_val, overwrite=True)
+            if reg_val:
+                self._set_if_missing_or_noisy(extracted_fields, "registration_number", reg_val, overwrite=True)
+            if roll_val and not reg_val:
+                self._set_if_missing_or_noisy(extracted_fields, "registration_number", roll_val, overwrite=False)
+            elif reg_val and not roll_val:
+                self._set_if_missing_or_noisy(extracted_fields, "roll_number", reg_val, overwrite=False)
+
+            # Father's Name (above or below label)
+            for idx, ln in enumerate(lines):
+                if re.search(r"Father[''$]?s?\s*Name", ln, re.IGNORECASE):
+                    if fm := re.search(r"Father[''$]?s?\s*Name\s*[:/\-]*\s*([A-Z][A-Za-z\s]{3,35})$", ln, re.IGNORECASE):
+                        cand_fn = normalize_name(fm.group(1))
+                        if cand_fn and len(cand_fn) >= 4:
+                            self._set_if_missing_or_noisy(extracted_fields, "father_name", cand_fn, overwrite=True)
+                            break
+                    for s_idx in (idx - 1, idx + 1):
+                        if 0 <= s_idx < len(lines):
+                            cand_fn = normalize_name(lines[s_idx])
+                            if cand_fn and len(cand_fn.split()) >= 2 and "name" not in cand_fn.lower():
+                                self._set_if_missing_or_noisy(extracted_fields, "father_name", cand_fn, overwrite=True)
+                                break
+                    break
             if m := re.search(r"(?:APRIL|MARCH|MAY|JUNE|JULY)[\s\-]+((?:19|20)\d{2})", full_text, re.IGNORECASE):
                 self._set_if_missing_or_noisy(extracted_fields, "year_of_passing", m.group(1), overwrite=True)
             elif m := re.search(r"\bYear\b[^\d\n]{0,12}((?:19|20)\d{2})", full_text, re.IGNORECASE):
@@ -988,10 +1111,24 @@ class DocumentInformationExtractor:
                 self._set_if_missing_or_noisy(extracted_fields, "total_marks", str(best_pair[1]), overwrite=True)
             if m := re.search(r"\((\d{2,3}(?:\.\d{1,2})?)\s*%\)", full_text):
                 self._set_if_missing_or_noisy(extracted_fields, "percentage", f"{m.group(1)}%", overwrite=True)
+            elif "percentage" not in extracted_fields and "total_marks" in extracted_fields and "max_marks" in extracted_fields:
+                try:
+                    tot_v = float(extracted_fields["total_marks"].value)
+                    max_v = float(extracted_fields["max_marks"].value)
+                    if max_v > 0 and 0 <= tot_v <= max_v:
+                        self._set_if_missing_or_noisy(
+                            extracted_fields,
+                            "percentage",
+                            f"{(tot_v / max_v) * 100.0:.2f}%",
+                            overwrite=True,
+                        )
+                except ValueError:
+                    pass
             if m := re.search(r"SCHOOL\s+NAME\s+AND\s+ADDRESS\s*\n\s*([^\n]+)", full_text, re.IGNORECASE):
-                self._set_if_missing_or_noisy(extracted_fields, "school_name", m.group(1), overwrite=True)
+                self._set_if_missing_or_noisy(extracted_fields, "school_name", m.group(1).strip(" |,"), overwrite=True)
             elif m := re.search(r"\n([^\n]*PU\s+COL[^\n]*|[^\n]*HIGH\s+SCHOOL[^\n]*)", full_text, re.IGNORECASE):
-                self._set_if_missing_or_noisy(extracted_fields, "school_name", m.group(1), overwrite=True)
+                cleaned_sch = re.sub(r"\s+(?:RNATA|KARNATAKA).*$", "", m.group(1), flags=re.IGNORECASE).strip(" |,")
+                self._set_if_missing_or_noisy(extracted_fields, "school_name", cleaned_sch, overwrite=True)
             for ln in lines:
                 if "board" in ln.lower() and "examination" in ln.lower() and len(ln) < 90:
                     cleaned_b = re.sub(r"^[A-Z]{1,3}\s+", "", ln).strip(" ,")
@@ -1034,6 +1171,30 @@ class DocumentInformationExtractor:
             if m := re.search(r"domicile\s+state\s+is\s+([A-Za-z\s]{3,30}?)(?:\n|This|$)", full_text, re.IGNORECASE):
                 self._set_if_missing_or_noisy(extracted_fields, "domicile_state", m.group(1).strip())
 
+        elif doc_type == DocumentType.BANK_PASSBOOK:
+            # Clean noisy branch_name picked up from disclaimer lines
+            if "branch_name" in extracted_fields:
+                bn_val = extracted_fields["branch_name"].value
+                if any(tok in bn_val.lower() for tok in ("analyla", "proorquersed", "hansfarted", "saltiif")) or len(bn_val) > 45:
+                    extracted_fields.pop("branch_name", None)
+            if m := re.search(r"\b(State Bank of India|Canara Bank|HDFC Bank|ICICI Bank|Bank of Baroda|Union Bank of India|Punjab National Bank|Axis Bank|Karnataka Bank)\b", full_text, re.IGNORECASE):
+                self._set_if_missing_or_noisy(extracted_fields, "bank_name", m.group(1).strip(), overwrite=True)
+            elif m := re.search(r"\b([A-Z][A-Za-z ]{2,25} Bank(?: of [A-Za-z ]{2,20})?)\b", full_text):
+                self._set_if_missing_or_noisy(extracted_fields, "bank_name", m.group(1).strip(), overwrite=True)
+            if m := re.search(r"Branch\s*:\s*\n?\s*([A-Z][A-Za-z\s]{2,30}(?:\n\s*BRANCH)?)", full_text, re.IGNORECASE):
+                br_clean = " ".join(m.group(1).split()).strip(" ,;")
+                if br_clean:
+                    self._set_if_missing_or_noisy(extracted_fields, "branch_name", br_clean, overwrite=True)
+            for idx, ln in enumerate(lines):
+                if re.match(r"^Name\s*:\s*$", ln, re.IGNORECASE) and idx > 0:
+                    cand_nm = normalize_name(lines[idx - 1])
+                    if cand_nm and len(cand_nm.split()) >= 2:
+                        self._set_if_missing_or_noisy(extracted_fields, "account_holder_name", cand_nm, overwrite=True)
+                        self._set_if_missing_or_noisy(extracted_fields, "full_name", cand_nm)
+                        break
+            if m := re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", full_text):
+                self._set_if_missing_or_noisy(extracted_fields, "ifsc_code", m.group(1).upper(), overwrite=True)
+
         elif doc_type == DocumentType.DISABILITY_CERTIFICATE:
             extracted_fields.pop("address", None)
             if m := re.search(r"examined\s+(?:Kumari\.?|Shri\.?|Mr\.?|Ms\.?)?\s*[:\-]?\s*([A-Za-z\s]{3,40}?)(?:Daughter|Son|Date|\n)", full_text, re.IGNORECASE):
@@ -1051,7 +1212,9 @@ class DocumentInformationExtractor:
             if m := re.search(r"\b(\d{1,3})\s*%", full_text):
                 self._set_if_missing_or_noisy(extracted_fields, "disability_percentage", f"{m.group(1)}%")
             if m := re.search(r"(Issuing\s+Medical\s+Authority[^\n]*)", full_text, re.IGNORECASE):
-                self._set_if_missing_or_noisy(extracted_fields, "issuing_authority", m.group(1).strip())
+                self._set_if_missing_or_noisy(extracted_fields, "issuing_authority", m.group(1).strip(), overwrite=True)
+            if m := re.search(r"Registration\s+No\.?\s*[:\-]?\s*([A-Z0-9/]{8,30})", full_text, re.IGNORECASE):
+                self._set_if_missing_or_noisy(extracted_fields, "registration_number", m.group(1).strip())
 
         elif doc_type in (DocumentType.INCOME_CERTIFICATE, DocumentType.CASTE_CERTIFICATE):
             if m := re.search(r"\b(RD\d{8,16})\b", full_text, re.IGNORECASE):
@@ -1064,6 +1227,19 @@ class DocumentInformationExtractor:
                 self._set_if_missing_or_noisy(extracted_fields, "caste_category", cat, overwrite=True)
             if "father_name" in extracted_fields and "residing" in extracted_fields["father_name"].value.lower():
                 extracted_fields.pop("father_name", None)
+            if m := re.search(r"(?:Sri\.?|Shri\.?)\s+([A-Z][A-Za-z\s]{3,30}?)\s*\(\s*Father\s+Name\s*\)", full_text, re.IGNORECASE):
+                fn_clean = normalize_name(m.group(1))
+                if fn_clean:
+                    self._set_if_missing_or_noisy(extracted_fields, "father_name", fn_clean, overwrite=True)
+            if m := re.search(r"(?:Smt\.?|SIE)\s+([A-Z][A-Za-z\s]{3,30}?)\s*\(\s*Mo[rt]her\s+Name\s*\)", full_text, re.IGNORECASE):
+                mn_clean = normalize_name(m.group(1))
+                if mn_clean:
+                    self._set_if_missing_or_noisy(extracted_fields, "mother_name", mn_clean, overwrite=True)
+            if m := re.search(r"\bDate\s*[:\-]\s*(\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{4})", full_text, re.IGNORECASE):
+                dt_clean = re.sub(r"\s+", "", m.group(1))
+                self._set_if_missing_or_noisy(extracted_fields, "date_of_issue", normalize_date(dt_clean), overwrite=True)
+            if re.search(r"(?:Office\s+[DO]f\s*Tah[sa]*l?d[ae]r|Tah[sa]*l?d[ae]r)", full_text, re.IGNORECASE):
+                self._set_if_missing_or_noisy(extracted_fields, "issuing_authority", "Tahsildar", overwrite=True)
             if "annual_income" not in extracted_fields:
                 if m := re.search(r"(?:ninety|eighty|seventy|sixty|fifty|forty|thirty|twenty|ten|one|two|three|four|five|six|seven|eight|nine)[a-z\s]*(?:thousand|lakh|lakhs|lac)", full_text, re.IGNORECASE):
                     parsed_inc = _parse_indian_words_amount(m.group(0))
@@ -1102,7 +1278,7 @@ class DocumentInformationExtractor:
             m = re.search(r"\b(\d{1,5})\b", candidate)
             return m.group(1) if m else None
         elif field_type in ("certificate_number", "id_number", "roll_number", "registration_number"):
-            return normalize_id_number(candidate)
+            return normalize_id_number(candidate, mask_aadhaar=(field_type == "id_number"))
         return candidate.strip() if candidate.strip() else None
 
 

@@ -145,6 +145,12 @@ class DOMExtractor:
                         if (constraint !== null) constraints[key] = constraint;
                     }
 
+                    const fieldWrap = element.closest(".form-field, .field-group, .form-group") || element.parentElement;
+                    const hintEl = fieldWrap
+                        ? fieldWrap.querySelector(".field-hint, .help-text, .form-text, small")
+                        : null;
+                    const description = hintEl ? cleanText(hintEl.textContent) : null;
+
                     return [{
                         id: element.id || null,
                         name: element.getAttribute("name"),
@@ -152,6 +158,7 @@ class DOMExtractor:
                         tag: tag,
                         label: labels.length ? labels.join(" ") : null,
                         placeholder: element.getAttribute("placeholder"),
+                        description: description,
                         option_value: tag === "input" && inputType === "radio"
                             ? element.value
                             : null,

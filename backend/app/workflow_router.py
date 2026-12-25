@@ -17,10 +17,12 @@ Event-name policy:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
 import secrets
+import os
 import sys
 from collections.abc import Mapping
 from typing import Any
@@ -30,16 +32,22 @@ from fastapi import WebSocket
 from app.ai_bridge import classify_user_intent
 from app.banking_service import (
     is_approved_synthetic_banking_fixture,
+    is_demo_banking_permitted,
+    is_demo_portal_origin,
     is_encrypted_transport,
     is_synthetic_demo_banking_allowed,
+    validate_banking_payload,
 )
 from app.candidate_resolver import (
     _normalize_canonical_date,
     build_section_candidate_values,
+    resolve_pending_field_candidates,
+    resolve_pending_field_from_documents,
 )
 from app.conversational_reasoner import ReasoningContext, conversational_reasoner
 from app.conversational_resolver import format_friendly_validation_error, format_natural_question
 from app.dialogue_state import dialogue_state_manager
+from app.field_validator import revalidate_application_draft, validate_field_value
 from app.i18n import localized_field_label, localized_option_label, normalize_language, t
 from app.nl_extractor import extract_conversational_fields
 from app.semantic_input import semantic_input_processor
@@ -523,6 +531,52 @@ class WorkflowRouter:
         self._session_uploaded_docs: dict[str, list[str]] = {}
         self._session_transport_encrypted: dict[str, bool] = {}
         self._session_languages: dict[str, str] = {}
+        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._session_workflow_seq: dict[str, int] = {}
+        self._session_websockets: dict[str, WebSocket] = {}
+        self._session_active_exec: dict[str, bool] = {}
+        self._session_last_result: dict[str, dict[str, Any]] = {}
+
+    def _get_session_lock(self, sid: str) -> asyncio.Lock:
+        lock = self._session_locks.get(sid)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[sid] = lock
+        return lock
+
+    def _next_workflow_seq(self, sid: str) -> int:
+        seq = self._session_workflow_seq.get(sid, 0) + 1
+        self._session_workflow_seq[sid] = seq
+        return seq
+
+    async def _emit_progress(
+        self,
+        sid: str,
+        rid: str,
+        *,
+        phase: str,
+        section_title: str,
+        message: str,
+    ) -> None:
+        ws = self._session_websockets.get(sid)
+        if ws is None:
+            return
+        try:
+            await ws.send_json(
+                _ok(
+                    rid,
+                    sid,
+                    "workflow.progress",
+                    {
+                        "phase": phase,
+                        "section_title": section_title,
+                        "portal_message": message,
+                        "workflow_seq": self._session_workflow_seq.get(sid, 0),
+                    },
+                )
+            )
+        except Exception:
+            pass
 
     def close_session(self, sid: str) -> None:
         """Clear in-memory citizen information retained for workflow routing."""
@@ -532,6 +586,11 @@ class WorkflowRouter:
         self._session_uploaded_docs.pop(sid, None)
         self._session_transport_encrypted.pop(sid, None)
         self._session_languages.pop(sid, None)
+        self._session_locks.pop(sid, None)
+        self._session_workflow_seq.pop(sid, None)
+        self._session_websockets.pop(sid, None)
+        self._session_active_exec.pop(sid, None)
+        self._session_last_result.pop(sid, None)
 
     async def handle_envelope(
         self, websocket: WebSocket, envelope: SessionEnvelope
@@ -572,6 +631,7 @@ class WorkflowRouter:
         if isinstance(data, dict) and isinstance(data.get("language"), str) and data["language"].strip():
             self._session_languages[sid] = normalize_language(data["language"])
         if websocket is not None:
+            self._session_websockets[sid] = websocket
             self._session_transport_encrypted[sid] = is_encrypted_transport(
                 scheme=getattr(websocket.url, "scheme", None),
                 headers=getattr(websocket, "headers", None),
@@ -634,6 +694,9 @@ class WorkflowRouter:
         if event == "captcha.verify":
             return await self._handle_captcha_verify(sid, rid, data)
 
+        if event == "captcha.refresh":
+            return await self._handle_captcha_refresh(sid, rid, data)
+
         if event == "declaration.fetch":
             return await self._handle_declaration_fetch(sid, rid, data)
 
@@ -659,22 +722,42 @@ class WorkflowRouter:
             return await self._handle_form_navigate(sid, rid, data, _PROPOSED_NOTE)
 
         if event == "portal.login":
-            return await self._handle_portal_login(sid, rid, data)
+            async with self._get_session_lock(sid):
+                return await self._handle_portal_login(sid, rid, data)
 
         if event == "portal.register":
-            return await self._handle_portal_register(sid, rid, data)
+            async with self._get_session_lock(sid):
+                return await self._handle_portal_register(sid, rid, data)
 
         if event == "portal.unlink":
             return await self._handle_portal_unlink(sid, rid, data)
 
         if event == "section.execute":
-            return await self._handle_section_execute(sid, rid, data)
+            async with self._get_session_lock(sid):
+                self._session_active_exec[sid] = True
+                try:
+                    return await self._handle_section_execute(sid, rid, data)
+                finally:
+                    self._session_active_exec[sid] = False
 
         if event == "section.answer":
-            return await self._handle_section_answer(sid, rid, data)
+            async with self._get_session_lock(sid):
+                self._session_active_exec[sid] = True
+                try:
+                    return await self._handle_section_answer(sid, rid, data)
+                finally:
+                    self._session_active_exec[sid] = False
 
         if event == "workflow.control":
-            return await self._handle_workflow_control(sid, rid, data)
+            async with self._get_session_lock(sid):
+                self._session_active_exec[sid] = True
+                try:
+                    return await self._handle_workflow_control(sid, rid, data)
+                finally:
+                    self._session_active_exec[sid] = False
+
+        if event == "workflow.state_sync":
+            return await self._handle_workflow_state_sync(sid, rid, data)
 
         if event == "form.extract":
             return await self._handle_form_extract(sid, rid, data, _PROPOSED_NOTE)
@@ -803,9 +886,38 @@ class WorkflowRouter:
                 )
             patch = nl_result["fields"]
             if not patch:
+                cmd = parse_workflow_command(data["text"])
+                if cmd:
+                    return await self._handle_workflow_control(
+                        sid, rid, {"action": cmd["action"], "confirm": False}
+                    )
                 state = await self._store.get_session(sid)
                 if state is None:
                     return _err(rid, sid, "session_not_found", "Session not found or expired.")
+                orch = get_or_create_orchestrator(sid)
+                r_ctx = ReasoningContext(
+                    user_message=data["text"],
+                    language=self._session_languages.get(sid, "en"),
+                    workflow_phase=str(orch._section_state or "idle"),
+                    current_section=str((orch._pending_question or {}).get("section_title") or ""),
+                    pending_field=pending_field,
+                    completed_fields=sorted(state.application_draft.keys()),
+                )
+                r_dec = conversational_reasoner.reason(r_ctx)
+                ctrl_map = {
+                    "pause_workflow": "pause_workflow",
+                    "resume_workflow": "resume_workflow",
+                    "restart_workflow": "restart_application",
+                    "cancel_workflow": "cancel_application",
+                    "summarize_progress": "refresh_status",
+                    "explain_missing": "summarize_missing",
+                    "use_uploaded_docs": "use_uploaded_docs",
+                    "check_manual_banking": "check_manual_banking",
+                }
+                if r_dec.action in ctrl_map:
+                    return await self._handle_workflow_control(
+                        sid, rid, {"action": ctrl_map[r_dec.action], "confirm": False}
+                    )
                 return _ok(rid, sid, "user.text.submit_result", {
                     "revision": state.revision,
                     "draft_revision": state.draft_revision,
@@ -814,7 +926,7 @@ class WorkflowRouter:
                     "extracted_fields": [],
                     "collected_fields": sorted(state.application_draft.keys()),
                     "clarification_required": True,
-                    "clarification_message": nl_result["clarification_message"],
+                    "clarification_message": r_dec.response_text or nl_result["clarification_message"],
                 })
             extracted_keys = sorted(patch.keys())
         else:
@@ -1105,18 +1217,57 @@ class WorkflowRouter:
             url = _DEMO_FORM_URI.as_uri()
 
         orch = get_or_create_orchestrator(sid)
+        orch.bind_user(self._session_users.get(sid))
         result = await orch.navigate(url, advance_to_login=targets_demo_portal)
 
         if result.get("success"):
             state = await self._store.get_session(sid)
             title = _safe_portal_title(result.get("title"), state.application_draft if state else {})
             if result.get("is_demo_portal"):
+                bound_uid = self._session_users.get(sid)
+                portal_origin = str(demo_portal.url or "http://localhost:3000").rstrip("/")
+                linked_account = (
+                    profile_store.get_portal_account(
+                        user_id=bound_uid,
+                        portal_origin=portal_origin,
+                    )
+                    if bound_uid
+                    else None
+                )
+                has_linked = bool(linked_account)
+                linked_user = linked_account.get("portal_username") if isinstance(linked_account, dict) else None
+                p_state = result.get("portal_state")
+                req_login = bool(result.get("requires_login"))
+                portal_msg = result.get("portal_message")
+                quick_replies: list[str] = []
+                if p_state == "dashboard_saved_draft":
+                    quick_replies = ["Resume Application", "Start from Scratch"]
+                    portal_msg = (
+                        "An existing unsubmitted scholarship draft was found on your NSSAP account. "
+                        "Would you like to resume it or start from scratch?"
+                    )
+                elif req_login:
+                    if has_linked and linked_user:
+                        quick_replies = ["Login", "Register Account"]
+                        portal_msg = (
+                            f"Please sign in to your linked NSSAP account ({linked_user}) to continue, "
+                            "or register a new NSSAP account."
+                        )
+                    else:
+                        quick_replies = ["Register Account", "Login"]
+                        portal_msg = (
+                            "No NSSAP portal account is linked yet. Register a new NSSAP account "
+                            "or sign in to an existing one to start your scholarship application."
+                        )
                 return _ok(rid, sid, "form.navigate_result", {
                     "success": True,
                     "title": title,
-                    "portal_state": result.get("portal_state"),
-                    "requires_login": bool(result.get("requires_login")),
-                    "portal_message": result.get("portal_message"),
+                    "portal_state": p_state,
+                    "requires_login": req_login,
+                    "has_linked_portal_account": has_linked,
+                    "linked_portal_username": linked_user,
+                    "quick_replies": quick_replies,
+                    "portal_message": portal_msg,
                     "section_title": result.get("section_title"),
                     "fields": result.get("fields", []),
                     "stop_after_navigate": True,
@@ -1160,7 +1311,8 @@ class WorkflowRouter:
                 )
             if bound_user_id is not None and bound_user_id != auth_user["user_id"]:
                 return _err(rid, sid, "unauthorized", "Session user mismatch.")
-            self._session_users[sid] = auth_user["user_id"]
+            bound_user_id = auth_user["user_id"]
+            self._session_users[sid] = bound_user_id
         elif bound_user_id is None:
             return _err(
                 rid,
@@ -1210,14 +1362,21 @@ class WorkflowRouter:
                 pass
 
         fields = result.get("fields", [])
+        p_state = result.get("portal_state")
+        quick_replies = (
+            ["Resume Application", "Start from Scratch"]
+            if p_state == "dashboard_saved_draft"
+            else (["Login", "Register Account"] if result.get("requires_login") else [])
+        )
         return _ok(
             rid,
             sid,
             "portal.login_result",
             {
                 "success": bool(result.get("success")),
-                "portal_state": result.get("portal_state"),
+                "portal_state": p_state,
                 "requires_login": bool(result.get("requires_login")),
+                "quick_replies": quick_replies,
                 "portal_message": result.get("portal_message"),
                 "section_title": result.get("section_title"),
                 "fields": fields,
@@ -1276,15 +1435,27 @@ class WorkflowRouter:
                 portal_username=username,
                 account_label="NSSAP Applicant Account",
             )
+        fields = result.get("fields", [])
+        p_state = result.get("portal_state")
         return _ok(
             rid,
             sid,
             "portal.register_result",
             {
                 "success": True,
-                "portal_state": result.get("portal_state"),
+                "portal_state": p_state,
+                "requires_login": bool(result.get("requires_login")),
                 "portal_username": username,
                 "portal_message": result.get("portal_message"),
+                "section_title": result.get("section_title"),
+                "fields": fields,
+                "progress": {
+                    "fields_discovered": len(fields),
+                    "mappings_accepted": 0,
+                    "fields_filled": 0,
+                    "documents_uploaded": 0,
+                },
+                "stop_after_init": True,
             },
         )
 
@@ -1333,6 +1504,9 @@ class WorkflowRouter:
             if bound_user_id is not None and bound_user_id != auth_user["user_id"]:
                 return _err(rid, sid, "unauthorized", "Session user mismatch.")
             self._session_users[sid] = auth_user["user_id"]
+            orch = get_or_create_orchestrator(sid)
+            if hasattr(orch, "bind_user"):
+                orch.bind_user(auth_user["user_id"])
             return None
         if bound_user_id is None:
             return _err(
@@ -1341,6 +1515,9 @@ class WorkflowRouter:
                 "unauthorized",
                 "Valid auth_token is required for portal automation.",
             )
+        orch = get_or_create_orchestrator(sid)
+        if hasattr(orch, "bind_user"):
+            orch.bind_user(bound_user_id)
         return None
 
     async def _handle_section_execute(
@@ -1388,68 +1565,25 @@ class WorkflowRouter:
         orch = get_or_create_orchestrator(sid)
         user_id = self._session_users.get(sid)
 
-        result: dict[str, Any] = {}
-        max_sections = 7 if auto_continue else 1
-        for _ in range(max_sections):
-            cur_section = (
-                result.get("section_title")
-                or (orch._dom_fields[0].get("section_context") if orch._dom_fields else None)
-                or "Section A: Personal Information"
+        initial_section = (
+            (orch._dom_fields[0].get("section_context") if orch._dom_fields else None)
+            or "Section A: Personal Information"
+        )
+        result = await self._run_section_loop(
+            orch=orch,
+            user_id=user_id,
+            session_values=merged_values,
+            initial_section=str(initial_section),
+            advance=advance,
+            auto_continue=auto_continue,
+        )
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Section execution failed."),
             )
-            cand_res = build_section_candidate_values(
-                user_id=user_id,
-                session_values=merged_values,
-                section_title=str(cur_section),
-            )
-            step_advance = False if cand_res.conflicts else advance
-            result = await orch.execute_section_step(
-                values=cand_res.resolved_values, advance=step_advance
-            )
-            if result.get("error_code"):
-                return _err(
-                    rid,
-                    sid,
-                    str(result["error_code"]),
-                    str(result.get("error") or "Section execution failed."),
-                )
-            if cand_res.conflicts:
-                conflict = cand_res.conflicts[0]
-                candidates = conflict.get("candidates") or []
-                quick_replies = list(
-                    dict.fromkeys(
-                        str(c.get("value")).strip()
-                        for c in candidates
-                        if isinstance(c, dict) and str(c.get("value") or "").strip()
-                    )
-                )
-                c_field = str(conflict["field"])
-                pending_q = {
-                    "question_id": f"q_conflict_{c_field}",
-                    "section_title": result.get("section_title") or cur_section,
-                    "field_key": c_field,
-                    "label": str(conflict.get("label") or c_field),
-                    "type": "date" if "birth" in c_field.lower() or "dob" in c_field.lower() else "text",
-                    "quick_replies": quick_replies,
-                    "conflict": conflict,
-                }
-                orch._pending_question = pending_q
-                orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
-                return self._format_section_result(
-                    rid,
-                    sid,
-                    {
-                        **result,
-                        "success": True,
-                        "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
-                        "portal_message": conflict["message"],
-                        "pending_question": pending_q,
-                        "conflicts": cand_res.conflicts,
-                        "missing_fields": [c_field],
-                        "advanced": False,
-                    },
-                )
-            if not auto_continue or result.get("workflow_state") != "SECTION_ADVANCED":
-                break
         return self._format_section_result(rid, sid, result)
 
     async def _handle_workflow_control(
@@ -1471,6 +1605,16 @@ class WorkflowRouter:
             return _err(rid, sid, "session_not_found", "Session not found or expired.")
 
         orch = get_or_create_orchestrator(sid)
+        token = data.get("auth_token")
+        if isinstance(token, str) and token.strip():
+            auth_user = profile_store.authenticate_token(token)
+            if auth_user is None:
+                return _err(rid, sid, "unauthorized", "Invalid or expired auth_token.")
+            bound_uid = self._session_users.get(sid)
+            if bound_uid is not None and bound_uid != auth_user["user_id"]:
+                return _err(rid, sid, "unauthorized", "Session user mismatch.")
+            self._session_users[sid] = auth_user["user_id"]
+            orch.bind_user(auth_user["user_id"])
         confirmed = bool(data.get("confirm", False))
 
         if raw_action in {"restart_application", "cancel_application"} and not confirmed:
@@ -1513,6 +1657,48 @@ class WorkflowRouter:
                     )
             except Exception:
                 pass
+            if raw_action == "restart_application" and orch._browser_manager is not None:
+                demo_portal = get_demo_portal_config()
+                if demo_portal.enabled:
+                    fresh = await orch.reset_and_start_fresh_application()
+                    if fresh.get("requires_login"):
+                        return _ok(
+                            rid,
+                            sid,
+                            "workflow.control_result",
+                            {
+                                "success": False,
+                                "action": raw_action,
+                                "requires_login": True,
+                                "portal_state": "login",
+                                "quick_replies": ["Login", "Register Account"],
+                                "portal_message": fresh.get("portal_message")
+                                or "Please sign in or register on NSSAP first to start a fresh application.",
+                            },
+                        )
+                    if fresh.get("portal_state") == "application_form":
+                        uid = self._session_users.get(sid) or ""
+                        sec_res = await self._run_section_loop(
+                            orch=orch,
+                            user_id=uid,
+                            session_values={},
+                            initial_section=str(fresh.get("section_title") or "Section A: Personal Information"),
+                            advance=True,
+                            auto_continue=True,
+                        )
+                        if sec_res.get("error_code"):
+                            return _err(
+                                rid,
+                                sid,
+                                str(sec_res["error_code"]),
+                                str(sec_res.get("error") or "Section execution failed."),
+                            )
+                        sec_res["portal_message"] = (
+                            "Started a fresh application. "
+                            + str(sec_res.get("portal_message") or "")
+                        ).strip()
+                        return self._format_section_result(rid, sid, sec_res)
+
             msg_map = {
                 "restart_application": "Application restarted. Your uploaded documents and saved profile are still ready whenever you want to begin.",
                 "new_conversation": "Started a fresh conversation. Your uploaded documents, saved profile, and receipts are preserved.",
@@ -1547,7 +1733,69 @@ class WorkflowRouter:
                 },
             )
 
+        if raw_action == "check_manual_banking":
+            return await self._handle_bank_manual_check(
+                sid, rid, {"user_confirmed": True}
+            )
+
         if raw_action == "resume_workflow":
+            if orch._browser_manager is not None:
+                portal_res = await orch.resume_existing_portal_application()
+                if portal_res.get("requires_login"):
+                    return _ok(
+                        rid,
+                        sid,
+                        "workflow.control_result",
+                        {
+                            "success": False,
+                            "action": raw_action,
+                            "requires_login": True,
+                            "portal_state": "login",
+                            "quick_replies": ["Login", "Register Account"],
+                            "portal_message": portal_res.get("portal_message")
+                            or "Please sign in to NSSAP to resume your application.",
+                        },
+                    )
+                if orch._pending_question:
+                    orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
+                    msg = str(
+                        orch._pending_question.get("label")
+                        or "Continuing where we left off."
+                    )
+                    return _ok(
+                        rid,
+                        sid,
+                        "workflow.control_result",
+                        {
+                            "success": True,
+                            "action": raw_action,
+                            "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                            "section_title": portal_res.get("section_title")
+                            or orch._pending_question.get("section_title"),
+                            "pending_question": orch._pending_question,
+                            "portal_message": f"Resuming your application. Please provide {msg}.",
+                        },
+                    )
+                state = await self._store.get_session(sid)
+                merged_values: dict[str, Any] = {}
+                if state is not None:
+                    merged_values.update(state.application_draft)
+                merged_values.update(self._citizen_info.get(sid, {}))
+                uid = self._session_users.get(sid) or ""
+                res = await orch.resume_active_workflow(
+                    user_id=uid,
+                    session_values=merged_values,
+                )
+                if res.get("workflow_state") == "SECTION_ADVANCED":
+                    res = await self._run_section_loop(
+                        orch=orch,
+                        user_id=uid,
+                        session_values=merged_values,
+                        initial_section=str(res.get("section_title") or ""),
+                        advance=True,
+                        auto_continue=True,
+                    )
+                return self._format_section_result(rid, sid, res)
             if orch._pending_question:
                 orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
                 msg = str(
@@ -1562,6 +1810,7 @@ class WorkflowRouter:
                         "success": True,
                         "action": raw_action,
                         "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                        "section_title": orch._pending_question.get("section_title"),
                         "pending_question": orch._pending_question,
                         "portal_message": f"Resuming your application. Please provide {msg}.",
                     },
@@ -1575,7 +1824,7 @@ class WorkflowRouter:
                     "success": True,
                     "action": raw_action,
                     "workflow_state": "IDLE",
-                    "portal_message": "Resumed. You can continue your scholarship application.",
+                    "portal_message": "Resumed your saved session. Say 'Apply for scholarship' to open the portal.",
                 },
             )
 
@@ -1612,6 +1861,91 @@ class WorkflowRouter:
             ctx = profile_store.get_profile_for_scheme(user_id=user_id)
             docs = ctx.get("documents", [])
             fields = ctx.get("fields", {})
+            state = await self._store.get_session(sid)
+            merged_values: dict[str, Any] = {}
+            if state is not None:
+                merged_values.update(state.application_draft)
+            merged_values.update(self._citizen_info.get(sid, {}))
+            if orch._pending_question:
+                pq = orch._pending_question
+                fkey = str(pq.get("field_key") or "")
+                qid = str(pq.get("question_id") or "")
+                sec_title = str(pq.get("section_title") or "")
+                cand_info = resolve_pending_field_candidates(
+                    user_id=user_id,
+                    pending_field=fkey,
+                    section_title=sec_title,
+                    session_values=merged_values,
+                    allow_reextract=True,
+                )
+                resolved = cand_info.get("verified_value")
+                if resolved:
+                    merged_values[fkey] = resolved
+                    self._citizen_info.setdefault(sid, {})[fkey] = resolved
+                    res = await orch.resume_pending_question(
+                        question_id=qid,
+                        value=resolved,
+                        all_values=merged_values,
+                        advance=True,
+                    )
+                    if res.get("workflow_state") == "SECTION_ADVANCED":
+                        res = await self._run_section_loop(
+                            orch=orch,
+                            user_id=user_id,
+                            session_values=merged_values,
+                            initial_section=str(res.get("section_title") or ""),
+                            advance=True,
+                            auto_continue=True,
+                        )
+                    return self._format_section_result(rid, sid, res)
+                unver = cand_info.get("unverified_candidates") or []
+                if unver:
+                    top = unver[0]
+                    top_val = str(top.get("value") or "").strip()
+                    top_file = str(top.get("filename") or "uploaded document")
+                    if top_val:
+                        pq["suggested_candidate"] = top_val
+                        qr = [str(c.get("value")).strip() for c in unver if str(c.get("value") or "").strip()]
+                        if "Confirm" not in qr:
+                            qr.append("Confirm")
+                        pq["quick_replies"] = qr
+                        lbl = str(pq.get("label") or fkey)
+                        return self._format_section_result(
+                            rid,
+                            sid,
+                            {
+                                "success": True,
+                                "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                                "section_title": sec_title,
+                                "portal_message": (
+                                    f"I found {lbl}: {top_val} in your uploaded document ({top_file}). "
+                                    f"Tap Confirm or {top_val} to verify and use it."
+                                ),
+                                "pending_question": pq,
+                                "fields": orch._dom_fields,
+                                "filled_fields": [],
+                                "missing_fields": [fkey],
+                                "validation_errors": [],
+                                "advanced": False,
+                                "completed_sections": list(orch._completed_sections),
+                            },
+                        )
+            elif orch._browser_manager is not None and orch._dom_fields:
+                res = await orch.resume_active_workflow(
+                    user_id=user_id,
+                    session_values=merged_values,
+                )
+                if res.get("workflow_state") == "SECTION_ADVANCED":
+                    res = await self._run_section_loop(
+                        orch=orch,
+                        user_id=user_id,
+                        session_values=merged_values,
+                        initial_section=str(res.get("section_title") or ""),
+                        advance=True,
+                        auto_continue=True,
+                    )
+                return self._format_section_result(rid, sid, res)
+            verified_docs = sum(1 for d in docs if d.get("verified"))
             return _ok(
                 rid,
                 sid,
@@ -1620,8 +1954,11 @@ class WorkflowRouter:
                     "success": True,
                     "action": raw_action,
                     "documents_count": len(docs),
+                    "verified_documents_count": verified_docs,
                     "fields_count": len(fields),
-                    "portal_message": f"Loaded {len(docs)} uploaded documents with {len(fields)} profile fields ready for autofill.",
+                    "portal_message": (
+                        f"Checked {len(docs)} uploaded documents ({verified_docs} verified, {len(fields)} profile fields) for autofill."
+                    ),
                 },
             )
 
@@ -1659,11 +1996,22 @@ class WorkflowRouter:
         merged_values: dict[str, Any] = {}
         merged_values.update(state.application_draft)
         merged_values.update(self._citizen_info.get(sid, {}))
+        merged_values, removed_draft_keys = revalidate_application_draft(merged_values)
+        for rk in removed_draft_keys:
+            self._citizen_info.get(sid, {}).pop(rk, None)
 
         orch = get_or_create_orchestrator(sid)
         dlg = dialogue_state_manager.get_or_create(sid, user_id=self._session_users.get(sid))
         pending = orch._pending_question
         qid_clean = question_id.strip()
+        if (
+            qid_clean in dlg.processed_answers
+            and (not pending or pending.get("question_id") != qid_clean)
+        ):
+            last_res = self._session_last_result.get(sid)
+            if last_res is not None:
+                return _ok(rid, sid, "section.execute_result", dict(last_res))
+            return await self._handle_workflow_state_sync(sid, rid, data)
         fkey = (
             str(pending.get("field_key") or "")
             if pending and pending.get("question_id") == qid_clean
@@ -1677,6 +2025,19 @@ class WorkflowRouter:
         extracted_answer = value
         if isinstance(value, str):
             dlg.add_turn("user", value)
+            if (
+                pending
+                and fkey
+                and pending.get("suggested_candidate")
+                and value.strip().casefold() in {"yes", "y", "confirm", "use it", "use that", "ok", "okay", "correct", "haan", "ha", "ಹೌದು", "ಸರಿ"}
+            ):
+                value = str(pending["suggested_candidate"])
+                extracted_answer = value
+            cmd = parse_workflow_command(value)
+            if cmd:
+                return await self._handle_workflow_control(
+                    sid, rid, {"action": cmd["action"], "confirm": False}
+                )
             if pending and fkey:
                 r_ctx = ReasoningContext(
                     user_message=value,
@@ -1709,7 +2070,7 @@ class WorkflowRouter:
                             "completed_sections": list(orch._completed_sections),
                         },
                     )
-                if r_dec.action in {"pause_workflow", "resume_workflow", "restart_workflow", "cancel_workflow", "summarize_progress", "explain_missing"}:
+                if r_dec.action in {"pause_workflow", "resume_workflow", "restart_workflow", "cancel_workflow", "summarize_progress", "explain_missing", "use_uploaded_docs", "check_manual_banking"}:
                     ctrl_map = {
                         "pause_workflow": "pause_workflow",
                         "resume_workflow": "resume_workflow",
@@ -1717,10 +2078,64 @@ class WorkflowRouter:
                         "cancel_workflow": "cancel_application",
                         "summarize_progress": "refresh_status",
                         "explain_missing": "summarize_missing",
+                        "use_uploaded_docs": "use_uploaded_docs",
+                        "check_manual_banking": "check_manual_banking",
                     }
                     return await self._handle_workflow_control(
                         sid, rid, {"action": ctrl_map[r_dec.action], "confirm": False}
                     )
+            elif not fkey:
+                # Stale or missing pending_question: recover via reasoner or active browser state
+                r_ctx = ReasoningContext(
+                    user_message=value,
+                    language=self._session_languages.get(sid, "en"),
+                    workflow_phase=str(orch._section_state or "idle"),
+                    completed_fields=list(dlg.previous_answers.keys()),
+                    recent_turns=list(dlg.recent_turns),
+                )
+                r_dec = conversational_reasoner.reason(r_ctx)
+                ctrl_map = {
+                    "pause_workflow": "pause_workflow",
+                    "resume_workflow": "resume_workflow",
+                    "restart_workflow": "restart_application",
+                    "cancel_workflow": "cancel_application",
+                    "summarize_progress": "refresh_status",
+                    "explain_missing": "summarize_missing",
+                    "use_uploaded_docs": "use_uploaded_docs",
+                    "check_manual_banking": "check_manual_banking",
+                }
+                if r_dec.action in ctrl_map:
+                    return await self._handle_workflow_control(
+                        sid, rid, {"action": ctrl_map[r_dec.action], "confirm": False}
+                    )
+                if pending is not None and pending.get("question_id") != qid_clean:
+                    cur_lbl = str(pending.get("label") or pending.get("field_key") or "current field")
+                    return _err(
+                        rid,
+                        sid,
+                        "stale_pending_question",
+                        f"No matching pending question is active. Please provide {cur_lbl}.",
+                    )
+                if pending is None and orch._browser_manager is not None:
+                    nl_rec = extract_conversational_fields(value)
+                    for nk, nv in (nl_rec.get("fields") or {}).items():
+                        self._citizen_info.setdefault(sid, {})[nk] = nv
+                        merged_values[nk] = nv
+                    uid = self._session_users.get(sid) or ""
+                    res = await orch.resume_active_workflow(
+                        user_id=uid,
+                        session_values=merged_values,
+                    )
+                    if res.get("workflow_state") == "SECTION_ADVANCED":
+                        res = await self._run_section_loop(
+                            orch=orch,
+                            user_id=uid,
+                            session_values=merged_values,
+                            initial_section=str(res.get("section_title") or ""),
+                            advance=True,
+                            auto_continue=True,
+                        )
+                    return self._format_section_result(rid, sid, res)
 
             nl = extract_conversational_fields(value, pending_field=fkey)
             if nl.get("sensitive"):
@@ -1743,6 +2158,7 @@ class WorkflowRouter:
                     field_type=str(pending.get("type") or "text"),
                     raw_options=pending.get("raw_options"),
                     constraints=pending.get("constraints"),
+                    context_values=merged_values,
                 )
                 if not sem.valid:
                     err_msg = sem.error_message or f"Please provide a valid value for {pending.get('label') or fkey}."
@@ -1814,6 +2230,15 @@ class WorkflowRouter:
             dlg.processed_answers[qid_clean] = str(extracted_answer)
             if not has_dropdown_options:
                 self._citizen_info.setdefault(sid, {})[fkey] = extracted_answer
+            if isinstance(extracted_answer, str) and extracted_answer.strip() and not is_sensitive_field_identifier(fkey):
+                try:
+                    await self._store.update_session(
+                        sid,
+                        updates=SessionUpdate(application_draft_patch={fkey: extracted_answer.strip()}),
+                        expected_revision=state.revision,
+                    )
+                except Exception:
+                    pass
 
         advance = bool(data.get("advance", True))
         auto_continue = bool(data.get("auto_continue", False))
@@ -1832,19 +2257,126 @@ class WorkflowRouter:
             )
         if auto_continue and result.get("workflow_state") == "SECTION_ADVANCED":
             user_id = self._session_users.get(sid)
-            for _ in range(6):
-                cur_section = str(result.get("section_title") or "")
-                cand_res = build_section_candidate_values(
-                    user_id=user_id,
-                    session_values=merged_values,
-                    section_title=cur_section,
+            result = await self._run_section_loop(
+                orch=orch,
+                user_id=user_id,
+                session_values=merged_values,
+                initial_section=str(result.get("section_title") or ""),
+                advance=advance,
+                auto_continue=True,
+            )
+            if result.get("error_code"):
+                return _err(
+                    rid,
+                    sid,
+                    str(result["error_code"]),
+                    str(result.get("error") or "Could not continue section."),
                 )
-                result = await orch.execute_section_step(
-                    values=cand_res.resolved_values, advance=advance
-                )
-                if result.get("error_code") or result.get("workflow_state") != "SECTION_ADVANCED":
-                    break
         return self._format_section_result(rid, sid, result)
+
+    async def _run_section_loop(
+        self,
+        *,
+        orch: Any,
+        user_id: str | None,
+        session_values: dict[str, Any],
+        initial_section: str,
+        advance: bool = True,
+        auto_continue: bool = True,
+    ) -> dict[str, Any]:
+        """Bounded observe-retrieve-plan-execute-verify-advance loop across sections."""
+        result: dict[str, Any] = {}
+        session_values, _ = revalidate_application_draft(session_values)
+        max_sections = 9 if auto_continue else 1
+        cur_section = initial_section or "Section A: Personal Information"
+        for _ in range(max_sections):
+            cand_res = build_section_candidate_values(
+                user_id=user_id,
+                session_values=session_values,
+                section_title=str(cur_section),
+            )
+            step_advance = False if cand_res.conflicts else advance
+            result = await orch.execute_section_step(
+                values=cand_res.resolved_values, advance=step_advance
+            )
+            if result.get("error_code"):
+                return result
+            if cand_res.conflicts:
+                conflict = cand_res.conflicts[0]
+                candidates = conflict.get("candidates") or []
+                quick_replies = list(
+                    dict.fromkeys(
+                        str(c.get("value")).strip()
+                        for c in candidates
+                        if isinstance(c, dict) and str(c.get("value") or "").strip()
+                    )
+                )
+                c_field = str(conflict["field"])
+                pending_q = {
+                    "question_id": f"q_conflict_{c_field}",
+                    "section_title": result.get("section_title") or cur_section,
+                    "field_key": c_field,
+                    "label": str(conflict.get("label") or c_field),
+                    "type": "date" if "birth" in c_field.lower() or "dob" in c_field.lower() else "text",
+                    "quick_replies": quick_replies,
+                    "conflict": conflict,
+                }
+                orch._pending_question = pending_q
+                orch._section_state = "WAIT_FOR_MISSING_INFORMATION"
+                return {
+                    **result,
+                    "success": True,
+                    "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+                    "portal_message": conflict["message"],
+                    "pending_question": pending_q,
+                    "conflicts": cand_res.conflicts,
+                    "missing_fields": [c_field],
+                    "advanced": False,
+                }
+            if not auto_continue or result.get("workflow_state") != "SECTION_ADVANCED":
+                break
+            cur_section = str(result.get("section_title") or cur_section)
+            await self._emit_progress(
+                getattr(orch, "_session_id", None) or getattr(orch, "session_id", ""),
+                "progress",
+                phase="section_transition",
+                section_title=cur_section,
+                message=f"Moved to {cur_section}. Inspecting and filling fields...",
+            )
+
+        if (
+            result.get("workflow_state") == "WAIT_FOR_MISSING_INFORMATION"
+            and isinstance(result.get("pending_question"), dict)
+            and user_id
+        ):
+            pq = result["pending_question"]
+            fkey = str(pq.get("field_key") or "")
+            if fkey and not pq.get("suggested_candidate"):
+                cand_info = resolve_pending_field_candidates(
+                    user_id=user_id,
+                    pending_field=fkey,
+                    section_title=str(pq.get("section_title") or ""),
+                    session_values=session_values,
+                    allow_reextract=False,
+                )
+                unver = cand_info.get("unverified_candidates") or []
+                if unver:
+                    top = unver[0]
+                    top_val = str(top.get("value") or "").strip()
+                    top_file = str(top.get("filename") or "uploaded document")
+                    if top_val:
+                        pq["suggested_candidate"] = top_val
+                        existing_qr = [str(q) for q in (pq.get("quick_replies") or []) if q]
+                        for q in (top_val, "Confirm"):
+                            if q not in existing_qr:
+                                existing_qr.append(q)
+                        pq["quick_replies"] = existing_qr
+                        lbl = str(pq.get("label") or fkey)
+                        result["portal_message"] = (
+                            f"I found {lbl}: {top_val} in your unverified document ({top_file}). "
+                            f"Tap Confirm or {top_val} to verify and use it, or enter the correct value."
+                        )
+        return result
 
     @staticmethod
     def _localize_pending_question(
@@ -1917,13 +2449,12 @@ class WorkflowRouter:
                 )
             except Exception:
                 pass
-        return _ok(
-            rid,
-            sid,
-            "section.execute_result",
-            {
+        seq = self._next_workflow_seq(sid)
+        payload = {
                 "success": bool(result.get("success")),
                 "workflow_state": result.get("workflow_state"),
+                "workflow_seq": seq,
+                "application_id": f"{auth_uid}:nssap:{sid}" if auth_uid else None,
                 "section_title": result.get("section_title"),
                 "section_index": result.get("section_index"),
                 "previous_section": result.get("previous_section"),
@@ -1938,12 +2469,112 @@ class WorkflowRouter:
                 "validation_errors": result.get("validation_errors", []),
                 "advanced": bool(result.get("advanced")),
                 "completed_sections": result.get("completed_sections", []),
+                "field_audit": getattr(get_or_create_orchestrator(sid), "_last_field_audit", []),
+                "bank_prefill": (
+                    self._get_verified_bank_prefill(auth_uid)
+                    if wf_state == "WAIT_FOR_BANK_DETAILS" and auth_uid
+                    else None
+                ),
+                "demo_portal_banking_allowed": (
+                    is_synthetic_demo_banking_allowed()
+                    and is_demo_portal_origin(os.getenv("NSSAP_BASE_URL", "http://localhost:3000"))
+                    if wf_state == "WAIT_FOR_BANK_DETAILS"
+                    else False
+                ),
                 "progress": {
                     "fields_discovered": len(fields),
                     "mappings_accepted": len(filled),
                     "fields_filled": len(filled),
                     "documents_uploaded": 0,
                     "missing_fields": missing,
+                },
+        }
+        self._session_last_result[sid] = payload
+        return _ok(rid, sid, "section.execute_result", payload)
+
+    async def _handle_workflow_state_sync(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        """Return the latest authoritative workflow state for mobile-to-backend reconciliation."""
+        if not isinstance(data, dict):
+            data = {}
+        token = data.get("auth_token")
+        auth_uid = self._session_users.get(sid)
+        if isinstance(token, str) and token.strip():
+            user = profile_store.authenticate_token(token)
+            if user is not None:
+                if auth_uid is not None and auth_uid != user["user_id"]:
+                    return _err(rid, sid, "unauthorized", "Session user mismatch.")
+                auth_uid = user["user_id"]
+                self._session_users[sid] = auth_uid
+
+        orch = get_or_create_orchestrator(sid)
+        if auth_uid and hasattr(orch, "bind_user"):
+            orch.bind_user(auth_uid)
+
+        lang = self._session_languages.get(sid, "en")
+        pending_q = orch._pending_question
+        if isinstance(pending_q, dict):
+            pending_q = self._localize_pending_question(dict(pending_q), lang)
+
+        last_res = self._session_last_result.get(sid)
+        if last_res is not None:
+            synced = dict(last_res)
+            synced["execution_active"] = bool(self._session_active_exec.get(sid, False))
+            synced["workflow_seq"] = self._session_workflow_seq.get(sid, synced.get("workflow_seq") or 0)
+            if pending_q is not None:
+                synced["pending_question"] = pending_q
+            return _ok(rid, sid, "workflow.state_result", synced)
+
+        # Reconstruct from live orchestrator / persisted application if no cached result
+        sec_title = (
+            (pending_q.get("section_title") if isinstance(pending_q, dict) else None)
+            or (orch._dom_fields[0].get("section_context") if getattr(orch, "_dom_fields", None) else None)
+            or ""
+        )
+        wf_state = str(getattr(orch, "_section_state", None) or "IDLE")
+        portal_msg = ""
+        if isinstance(pending_q, dict):
+            portal_msg = str(
+                pending_q.get("question")
+                or format_natural_question(
+                    field_key=str(pending_q.get("field_key") or ""),
+                    label=str(pending_q.get("label") or ""),
+                    field_type=str(pending_q.get("type") or "text"),
+                    options=pending_q.get("options") or (),
+                    language=lang,
+                )
+            )
+        elif auth_uid:
+            apps = profile_store.list_applications(auth_uid)
+            if apps:
+                latest = apps[0]
+                sec_title = sec_title or str(latest.get("current_section") or "")
+                wf_state = str(latest.get("workflow_state") or wf_state)
+                portal_msg = str(latest.get("status_message") or "")
+
+        return _ok(
+            rid,
+            sid,
+            "workflow.state_result",
+            {
+                "success": True,
+                "application_id": f"{auth_uid}:nssap:{sid}" if auth_uid else None,
+                "section_title": sec_title,
+                "workflow_state": wf_state,
+                "workflow_seq": self._session_workflow_seq.get(sid, 0),
+                "execution_active": bool(self._session_active_exec.get(sid, False)),
+                "completed_sections": list(getattr(orch, "_completed_sections", []) or []),
+                "pending_question": pending_q,
+                "fields": list(getattr(orch, "_dom_fields", []) or []),
+                "missing_fields": [pending_q["field_key"]] if isinstance(pending_q, dict) and pending_q.get("field_key") else [],
+                "portal_message": portal_msg,
+                "progress": {
+                    "fields_discovered": len(getattr(orch, "_dom_fields", []) or []),
+                    "mappings_accepted": 0,
+                    "fields_filled": 0,
+                    "documents_uploaded": 0,
+                    "missing_fields": [pending_q["field_key"]] if isinstance(pending_q, dict) and pending_q.get("field_key") else [],
                 },
             },
         )
@@ -2150,6 +2781,7 @@ class WorkflowRouter:
                 "workflow_state": result.get("workflow_state"),
                 "portal_message": result.get("portal_message"),
                 "matched_uploads": result.get("matched_uploads", []),
+                "document_checklist": result.get("document_checklist", []),
                 "missing_documents": result.get("missing_documents", []),
                 "ambiguous_documents": result.get("ambiguous_documents", []),
                 "pending_document": result.get("pending_document"),
@@ -2169,6 +2801,55 @@ class WorkflowRouter:
                 return user["user_id"]
         return None
 
+    def _get_verified_bank_prefill(self, user_id: str | None) -> dict[str, Any]:
+        """Extract non-credential bank metadata from verified passbook documents only."""
+        if not user_id:
+            return {}
+        try:
+            docs = profile_store.list_documents(user_id)
+        except Exception:
+            return {}
+        prefill: dict[str, Any] = {}
+        key_map = {
+            "account_holder_name": "accountHolderName",
+            "bank_account_holder_name": "accountHolderName",
+            "bank_name": "bankName",
+            "branch_name": "branchName",
+            "ifsc_code": "ifscCode",
+            "bank_ifsc_code": "ifscCode",
+            "account_type": "accountType",
+            "bank_account_type": "accountType",
+            "branch_address": "branchAddress",
+            "bank_branch_address": "branchAddress",
+            "bank_address": "branchAddress",
+        }
+        # Prefer verified bank_passbook docs first, then any bank_passbook doc.
+        passbook_docs = [
+            d
+            for d in docs
+            if str(d.get("document_type") or d.get("category") or "").lower()
+            in {"bank_passbook", "passbook"}
+        ]
+        passbook_docs.sort(key=lambda d: (not bool(d.get("verified")),))
+        for doc in passbook_docs:
+            prefill.setdefault("hasPassbookDocument", True)
+            if doc.get("filename") and "passbookFilename" not in prefill:
+                prefill["passbookFilename"] = str(doc.get("filename"))
+            if not bool(doc.get("verified")):
+                continue
+            fields = doc.get("fields") or {}
+            if not isinstance(fields, Mapping):
+                continue
+            for raw_k, target_k in key_map.items():
+                if target_k in prefill:
+                    continue
+                entry = fields.get(raw_k)
+                val = entry.get("value") if isinstance(entry, Mapping) else entry
+                text = str(val or "").strip()
+                if text and text.lower() not in {"na", "n/a", "null", "none", "unknown"}:
+                    prefill[target_k] = text
+        return prefill
+
     async def _handle_bank_submit(
         self, sid: str, rid: str, data: Any
     ) -> dict[str, Any]:
@@ -2181,11 +2862,8 @@ class WorkflowRouter:
             return _err(rid, sid, "unauthorized", "User authentication required for banking.")
 
         encrypted = bool(self._session_transport_encrypted.get(sid, False))
-        synthetic_demo = (
-            bool(data.get("is_synthetic_demo"))
-            and is_synthetic_demo_banking_allowed()
-            and is_approved_synthetic_banking_fixture(data)
-        )
+        portal_url = str(data.get("portal_url") or os.getenv("NSSAP_BASE_URL", "http://localhost:3000"))
+        synthetic_demo = is_demo_banking_permitted(data, portal_url=portal_url)
         if not encrypted and not synthetic_demo:
             return _ok(
                 rid,
@@ -2207,6 +2885,31 @@ class WorkflowRouter:
         if state is None:
             return _err(rid, sid, "session_not_found", "Session not found or expired.")
 
+        prefill = self._get_verified_bank_prefill(user_id)
+        bank_payload = dict(data)
+        for k in ("accountHolderName", "bankName", "branchName", "ifscCode", "accountType", "branchAddress"):
+            if not str(bank_payload.get(k) or "").strip() and prefill.get(k):
+                bank_payload[k] = prefill[k]
+
+        validation = validate_banking_payload(bank_payload, auto_confirm=True)
+        if not validation.valid:
+            first_err = next(iter(validation.errors.values()), "Invalid banking details.")
+            return _ok(
+                rid,
+                sid,
+                "bank.submit_result",
+                {
+                    "success": False,
+                    "workflow_state": "WAIT_FOR_BANK_DETAILS",
+                    "section_title": "Section H: Bank Account Details",
+                    "validation_errors": [
+                        {"field": k, "message": v} for k, v in validation.errors.items()
+                    ],
+                    "portal_message": first_err,
+                    "bank_prefill": prefill,
+                },
+            )
+
         merged_values: dict[str, Any] = {}
         merged_values.update(state.application_draft)
         merged_values.update(self._citizen_info.get(sid, {}))
@@ -2214,7 +2917,7 @@ class WorkflowRouter:
         orch = get_or_create_orchestrator(sid)
         result = await orch.execute_restricted_banking(
             user_id=user_id,
-            bank_values=data,
+            bank_values=validation.sanitized,
             session_values=merged_values,
         )
         if result.get("error_code"):
@@ -2231,24 +2934,42 @@ class WorkflowRouter:
             if isinstance(doc_id, str) and doc_id not in uploaded:
                 uploaded.append(doc_id)
 
-        return _ok(
-            rid,
-            sid,
-            "bank.submit_result",
-            {
-                "success": bool(result.get("success")),
-                "workflow_state": result.get("workflow_state"),
-                "section_title": result.get("section_title"),
-                "portal_message": result.get("portal_message"),
-                "masked_account": result.get("masked_account"),
-                "validation_errors": result.get("validation_errors", []),
-                "matched_uploads": result.get("matched_uploads", []),
-                "missing_documents": result.get("missing_documents", []),
-                "ambiguous_documents": result.get("ambiguous_documents", []),
-                "pending_document": result.get("pending_document"),
-                "documents_uploaded": len(uploaded),
-            },
-        )
+        seq = self._next_workflow_seq(sid)
+        payload = {
+            "success": bool(result.get("success")),
+            "workflow_state": result.get("workflow_state"),
+            "workflow_seq": seq,
+            "section_title": result.get("section_title"),
+            "previous_section": result.get("previous_section"),
+            "portal_message": result.get("portal_message"),
+            "masked_account": result.get("masked_account"),
+            "masked_readback": result.get("masked_readback", {}),
+            "validation_errors": result.get("validation_errors", []),
+            "matched_uploads": result.get("matched_uploads", []),
+            "document_checklist": result.get("document_checklist", []),
+            "missing_documents": result.get("missing_documents", []),
+            "ambiguous_documents": result.get("ambiguous_documents", []),
+            "pending_document": result.get("pending_document"),
+            "documents_uploaded": len(uploaded),
+        }
+        self._session_last_result[sid] = dict(payload)
+        try:
+            profile_store.upsert_application_record(
+                application_id=f"{user_id}:nssap:{sid}",
+                user_id=user_id,
+                portal_origin="http://localhost:3000",
+                portal_name="NSSAP Scholarship Portal",
+                scheme="scholarship",
+                current_section=str(result.get("section_title") or ""),
+                completed_sections=list(result.get("completed_sections") or []),
+                missing_fields=[str(m) for m in (result.get("missing_documents") or [])],
+                workflow_state=str(result.get("workflow_state") or "IN_PROGRESS"),
+                status_message=str(result.get("portal_message") or ""),
+            )
+        except Exception:
+            pass
+
+        return _ok(rid, sid, "bank.submit_result", payload)
 
     async def _handle_bank_manual_check(
         self, sid: str, rid: str, data: Any
@@ -2299,6 +3020,7 @@ class WorkflowRouter:
                 "portal_message": result.get("portal_message"),
                 "validation_errors": result.get("validation_errors", []),
                 "matched_uploads": result.get("matched_uploads", []),
+                "document_checklist": result.get("document_checklist", []),
                 "missing_documents": result.get("missing_documents", []),
                 "ambiguous_documents": result.get("ambiguous_documents", []),
                 "pending_document": result.get("pending_document"),
@@ -2322,6 +3044,7 @@ class WorkflowRouter:
                 str(result["error_code"]),
                 str(result.get("error") or "Could not open application preview."),
             )
+        state = await self._store.get_session(sid)
         return _ok(
             rid,
             sid,
@@ -2331,6 +3054,8 @@ class WorkflowRouter:
                 "workflow_state": result.get("workflow_state"),
                 "section_title": result.get("section_title"),
                 "preview_blocks": result.get("preview_blocks", []),
+                "missing_warnings": result.get("missing_warnings", []),
+                "draft_revision": state.draft_revision if state is not None else 0,
                 "portal_message": result.get("portal_message"),
             },
         )
@@ -2360,6 +3085,38 @@ class WorkflowRouter:
                 "success": bool(result.get("success")),
                 "workflow_state": result.get("workflow_state"),
                 "section_title": result.get("section_title"),
+                "captcha_challenge_id": result.get("captcha_challenge_id"),
+                "captcha_image_base64": result.get("captcha_image_base64"),
+                "portal_message": result.get("portal_message"),
+            },
+        )
+
+    async def _handle_captcha_refresh(
+        self, sid: str, rid: str, data: Any
+    ) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            data = {}
+        if not self._resolve_authenticated_user(sid, data):
+            return _err(rid, sid, "unauthorized", "User authentication required.")
+        orch = get_or_create_orchestrator(sid)
+        result = await orch.refresh_captcha_challenge()
+        if result.get("error_code"):
+            return _err(
+                rid,
+                sid,
+                str(result["error_code"]),
+                str(result.get("error") or "Could not refresh CAPTCHA."),
+            )
+        return _ok(
+            rid,
+            sid,
+            "captcha.refresh_result",
+            {
+                "success": bool(result.get("success")),
+                "workflow_state": result.get("workflow_state"),
+                "section_title": result.get("section_title"),
+                "captcha_challenge_id": result.get("captcha_challenge_id"),
+                "captcha_image_base64": result.get("captcha_image_base64"),
                 "portal_message": result.get("portal_message"),
             },
         )
@@ -2372,8 +3129,16 @@ class WorkflowRouter:
         if not self._resolve_authenticated_user(sid, data):
             return _err(rid, sid, "unauthorized", "User authentication required.")
         answer = str(data.get("challenge_answer") or "").strip()
+        challenge_id = str(data.get("challenge_id") or "").strip() or None
         orch = get_or_create_orchestrator(sid)
-        result = await orch.submit_manual_captcha_verification(challenge_answer=answer)
+        if challenge_id is not None:
+            result = await orch.submit_manual_captcha_verification(
+                challenge_answer=answer, challenge_id=challenge_id
+            )
+        else:
+            result = await orch.submit_manual_captcha_verification(
+                challenge_answer=answer
+            )
         if result.get("error_code"):
             return _err(
                 rid,
@@ -2390,6 +3155,8 @@ class WorkflowRouter:
                 "workflow_state": result.get("workflow_state"),
                 "section_title": result.get("section_title"),
                 "captcha_verified": bool(result.get("captcha_verified")),
+                "captcha_challenge_id": result.get("captcha_challenge_id"),
+                "captcha_image_base64": result.get("captcha_image_base64"),
                 "declaration_text": result.get("declaration_text"),
                 "declaration_accepted": bool(result.get("declaration_accepted")),
                 "final_submission_disabled": bool(result.get("final_submission_disabled", True)),
@@ -2445,12 +3212,16 @@ class WorkflowRouter:
             )
 
         confirmation_id: str | None = None
+        draft_rev = 0
+        state = await self._store.get_session(sid)
+        if state is not None:
+            draft_rev = state.draft_revision
         if accepted and result.get("declaration_accepted"):
-            state = await self._store.get_session(sid)
             if state is None:
                 return _err(rid, sid, "session_not_found", "Session not found or expired.")
             if state.status == SessionStatus.AWAITING_CONFIRMATION and state.pending_confirmation:
                 confirmation_id = state.pending_confirmation.confirmation_id
+                draft_rev = state.pending_confirmation.draft_revision
             else:
                 conf_state = await self._store.create_pending_confirmation(
                     sid, expected_revision=state.revision
@@ -2460,6 +3231,7 @@ class WorkflowRouter:
                     if conf_state.pending_confirmation
                     else None
                 )
+                draft_rev = conf_state.draft_revision
 
         return _ok(
             rid,
@@ -2470,6 +3242,7 @@ class WorkflowRouter:
                 "workflow_state": result.get("workflow_state"),
                 "declaration_accepted": bool(result.get("declaration_accepted")),
                 "confirmation_id": confirmation_id,
+                "draft_revision": draft_rev,
                 "portal_message": result.get("portal_message"),
             },
         )
@@ -2556,6 +3329,8 @@ class WorkflowRouter:
                 "workflow_state": result.get("workflow_state"),
                 "reference_number": result.get("reference_number"),
                 "portal_status": result.get("portal_status"),
+                "scholarship_name": result.get("scholarship_name"),
+                "submitted_at": result.get("submitted_at"),
                 "receipt_id": result.get("receipt_id"),
                 "acknowledgement_available": bool(result.get("acknowledgement_available")),
                 "filename": result.get("filename"),

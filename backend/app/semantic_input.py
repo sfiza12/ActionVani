@@ -197,6 +197,7 @@ class SemanticInputProcessor:
         field_type: str = "text",
         raw_options: list[dict[str, str]] | None = None,
         constraints: dict[str, Any] | None = None,
+        context_values: Mapping[str, Any] | None = None,
     ) -> SemanticParseResult:
         text = normalize_indic_digits(raw_text or "").strip()
         if not text:
@@ -236,7 +237,9 @@ class SemanticInputProcessor:
             )
 
         # 2. Leading-zero-sensitive identifiers (PIN code, phone, account/roll/cert numbers)
-        if _is_leading_zero_sensitive(field_key, field_label, field_type):
+        # Never treat date fields (e.g. "Income Certificate Issue Date") as identifiers.
+        is_date_target = field_type == "date" or "date" in fk_low or "dob" in fk_low or "birth" in lbl_low
+        if not is_date_target and _is_leading_zero_sensitive(field_key, field_label, field_type):
             if "pin" in fk_low or "postal" in fk_low or "zip" in fk_low or "pin" in lbl_low:
                 digits = re.sub(r"[\s\-]", "", text)
                 m = re.search(r"(?<!\d)(\d{6})(?!\d)", digits)
@@ -410,26 +413,65 @@ class SemanticInputProcessor:
                 )
 
             cval = _format_num(parsed_val, prefer_int=prefer_int)
+            from app.field_validator import validate_field_value
+
+            fval = validate_field_value(
+                field_key,
+                cval,
+                label=field_label,
+                field_type=field_type,
+                constraints=cons,
+                context_values=context_values,
+            )
+            if not fval.valid:
+                return SemanticParseResult(
+                    raw_text=raw_text,
+                    interpreted_value=parsed_val,
+                    canonical_value=None,
+                    semantic_type=sem_type,
+                    valid=False,
+                    error_message=fval.error_message,
+                )
             return SemanticParseResult(
                 raw_text=raw_text,
                 interpreted_value=parsed_val,
-                canonical_value=cval,
+                canonical_value=str(fval.normalized_value),
                 semantic_type=sem_type,
                 valid=True,
             )
 
-        # 6. General text (strip conversational filler only lightly)
+        # 6. General text (strip conversational filler only lightly) and validate semantically
         cleaned_text = re.sub(
             r"^(?:my\s+(?:name|father'?s?\s+name|mother'?s?\s+name|address|email)\s+is\s+|it\s+is\s+|i\s+am\s+)",
             "",
             text,
             flags=re.IGNORECASE,
         ).strip()
+        cand_text = cleaned_text or text
+        from app.field_validator import validate_field_value
+
+        fval = validate_field_value(
+            field_key,
+            cand_text,
+            label=field_label,
+            field_type=field_type,
+            constraints=cons,
+            context_values=context_values,
+        )
+        if not fval.valid:
+            return SemanticParseResult(
+                raw_text=raw_text,
+                interpreted_value=None,
+                canonical_value=None,
+                semantic_type=fval.semantic_type,
+                valid=False,
+                error_message=fval.error_message,
+            )
         return SemanticParseResult(
             raw_text=raw_text,
-            interpreted_value=cleaned_text or text,
-            canonical_value=cleaned_text or text,
-            semantic_type="text",
+            interpreted_value=fval.normalized_value,
+            canonical_value=fval.normalized_value,
+            semantic_type=fval.semantic_type,
             valid=True,
         )
 

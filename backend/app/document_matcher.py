@@ -79,7 +79,7 @@ def _doc_searchable_text(doc: Mapping[str, Any]) -> str:
         str(fields.get("board_university") or ""),
         str(fields.get("certificate_type") or ""),
     ]
-    return " ".join(
+    raw = " ".join(
         [
             str(doc.get("document_type") or ""),
             str(doc.get("category") or ""),
@@ -87,6 +87,7 @@ def _doc_searchable_text(doc: Mapping[str, Any]) -> str:
             *safe_field_parts,
         ]
     ).casefold()
+    return re.sub(r"[_\-]+", " ", raw)
 
 
 def classify_vault_document_slot(doc: Mapping[str, Any]) -> tuple[str | None, bool]:
@@ -209,10 +210,16 @@ def match_documents_to_slots(
             if fpath is None or not Path(fpath).is_file():
                 continue
             p = Path(fpath)
-            if not _extension_allowed(p.name, accept):
-                continue
-            if p.stat().st_size > max_size_kb * 1024:
-                continue
+            convertible_image_pdf = (
+                slot_key in {"photograph", "signature"}
+                and p.suffix.casefold() == ".pdf"
+                and any(ext in accept.casefold() for ext in (".jpg", ".jpeg", ".png"))
+            )
+            if not convertible_image_pdf:
+                if not _extension_allowed(p.name, accept):
+                    continue
+                if p.stat().st_size > max_size_kb * 1024:
+                    continue
             valid_candidates.append((doc, p))
 
         if len(valid_candidates) == 1:

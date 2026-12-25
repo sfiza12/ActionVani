@@ -195,6 +195,10 @@ class FormFiller:
                                             "message": "Valid phone number is required."})
                             continue
                     locator.fill(text_value)
+                    try:
+                        locator.evaluate("el => el.dispatchEvent(new Event('blur', {bubbles: true}))")
+                    except Exception:
+                        pass
                     actual_val = locator.input_value()
                     if field_type == "number":
                         try:
@@ -249,4 +253,14 @@ class FormFiller:
         for option in options:
             if str(option.get("label", "")).casefold() == wanted.casefold():
                 return option
+        try:
+            from app.conversational_resolver import resolve_dropdown_option
+
+            res = resolve_dropdown_option(wanted, options)
+            if res.matched_value is not None:
+                for option in options:
+                    if str(option.get("value", "")) == str(res.matched_value):
+                        return option
+        except Exception:
+            pass
         return None
