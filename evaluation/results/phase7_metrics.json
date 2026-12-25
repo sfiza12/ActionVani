@@ -1,0 +1,46 @@
+{
+  "dataset_sha256": "6aa60b8b6fb006db3e88f4bf1383674bcbf14d838117b43b876e35c5c0a0af80",
+  "intent_raw_muril": {
+    "accuracy": 0.9091,
+    "macro_precision": 0.6237,
+    "macro_recall": 0.6071,
+    "macro_f1": 0.611,
+    "weighted_f1": 0.9162
+  },
+  "intent_hybrid": {
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "weighted_f1": 1.0
+  },
+  "intent_per_language": {
+    "en": {
+      "raw_muril_acc": 0.9375,
+      "hybrid_acc": 1.0,
+      "count": 16
+    },
+    "hi": {
+      "raw_muril_acc": 0.9375,
+      "hybrid_acc": 1.0,
+      "count": 16
+    },
+    "kn": {
+      "raw_muril_acc": 0.9375,
+      "hybrid_acc": 1.0,
+      "count": 16
+    },
+    "mixed": {
+      "raw_muril_acc": 0.7143,
+      "hybrid_acc": 1.0,
+      "count": 7
+    }
+  },
+  "intent_latency_p50_ms": 48.51,
+  "semantic_accuracy": 1.0,
+  "semantic_total": 62,
+  "invalid_rejection_rate": 1.0,
+  "semantic_latency_p50_ms": 0.04,
+  "reasoner_deterministic_accuracy": 1.0,
+  "reasoner_total": 15
+}

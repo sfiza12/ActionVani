@@ -1,0 +1,912 @@
+{
+  "total_duration_sec": 119.61,
+  "documents": [
+    {
+      "filename": "sample Aadhar card.pdf",
+      "detected_type": "aadhaar",
+      "field_count": 4,
+      "latency_ms": 21616.56
+    },
+    {
+      "filename": "sample bank passbook.pdf",
+      "detected_type": "bank_passbook",
+      "field_count": 2,
+      "latency_ms": 9280.58
+    },
+    {
+      "filename": "sample bonafide certificate.pdf",
+      "detected_type": "bonafide_certificate",
+      "field_count": 9,
+      "latency_ms": 5843.71
+    },
+    {
+      "filename": "sample class 10 marks card.pdf",
+      "detected_type": "marks_card",
+      "field_count": 10,
+      "latency_ms": 13759.6
+    },
+    {
+      "filename": "sample class 12 marks card.pdf",
+      "detected_type": "marks_card",
+      "field_count": 9,
+      "latency_ms": 17670.23
+    },
+    {
+      "filename": "sample college ID card.pdf",
+      "detected_type": "college_id",
+      "field_count": 5,
+      "latency_ms": 2599.54
+    },
+    {
+      "filename": "sample disability certificate.pdf",
+      "detected_type": "disability_certificate",
+      "field_count": 9,
+      "latency_ms": 5455.08
+    },
+    {
+      "filename": "sample income and caste certificate.pdf",
+      "detected_type": "caste_certificate",
+      "field_count": 5,
+      "latency_ms": 20650.84
+    },
+    {
+      "filename": "sample signature.pdf",
+      "detected_type": "signature",
+      "field_count": 0,
+      "latency_ms": 215.38
+    },
+    {
+      "filename": "sample student photograph.pdf",
+      "detected_type": "photograph",
+      "field_count": 0,
+      "latency_ms": 189.65
+    }
+  ],
+  "sections_trace": [
+    {
+      "step": 0,
+      "section": "Section A: Personal Information",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 9,
+      "missing_count": 1,
+      "filled_fields": [
+        "studentName",
+        "dateOfBirth",
+        "gender",
+        "disabilityStatus",
+        "fatherName",
+        "motherName",
+        "annualFamilyIncome",
+        "domicileState",
+        "disabilityPercentage"
+      ],
+      "missing_fields": [
+        "motherName"
+      ]
+    },
+    {
+      "step": 1,
+      "section": "Section A: Personal Information",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 9,
+      "missing_count": 1,
+      "filled_fields": [
+        "studentName",
+        "dateOfBirth",
+        "gender",
+        "disabilityStatus",
+        "disabilityPercentage",
+        "fatherName",
+        "motherName",
+        "annualFamilyIncome",
+        "domicileState"
+      ],
+      "missing_fields": [
+        "category"
+      ]
+    },
+    {
+      "step": 2,
+      "section": "Section B: Address and Contact Information",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 9,
+      "missing_count": 5,
+      "filled_fields": [
+        "commHouseNumber",
+        "commStreet",
+        "commVillageCity",
+        "commDistrict",
+        "commState",
+        "contactEmail",
+        "permHouseNumber",
+        "permStreet",
+        "permDistrict"
+      ],
+      "missing_fields": [
+        "commTaluk",
+        "commPinCode",
+        "permVillageCity",
+        "permState",
+        "permPinCode"
+      ]
+    },
+    {
+      "step": 3,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 1,
+      "filled_fields": [
+        "familyFatherName",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority"
+      ],
+      "missing_fields": [
+        "incomeCertificateNumber"
+      ]
+    },
+    {
+      "step": 4,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 1,
+      "filled_fields": [
+        "familyFatherName",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority"
+      ],
+      "missing_fields": [
+        "familyMotherName"
+      ]
+    },
+    {
+      "step": 5,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 1,
+      "filled_fields": [
+        "familyFatherName",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority"
+      ],
+      "missing_fields": [
+        "issueDate"
+      ]
+    },
+    {
+      "step": 6,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 6,
+      "missing_count": 6,
+      "filled_fields": [
+        "familyFatherName",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "fatherOccupation",
+        "fatherAnnualIncome",
+        "motherOccupation",
+        "motherAnnualIncome",
+        "familyMembersCount",
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 7,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 7,
+      "missing_count": 5,
+      "filled_fields": [
+        "familyFatherName",
+        "fatherOccupation",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "fatherAnnualIncome",
+        "motherOccupation",
+        "motherAnnualIncome",
+        "familyMembersCount",
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 8,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 4,
+      "filled_fields": [
+        "familyFatherName",
+        "fatherOccupation",
+        "fatherAnnualIncome",
+        "familyMotherName",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "motherOccupation",
+        "motherAnnualIncome",
+        "familyMembersCount",
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 9,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 9,
+      "missing_count": 3,
+      "filled_fields": [
+        "familyFatherName",
+        "fatherOccupation",
+        "fatherAnnualIncome",
+        "familyMotherName",
+        "motherOccupation",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "motherAnnualIncome",
+        "familyMembersCount",
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 10,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 10,
+      "missing_count": 2,
+      "filled_fields": [
+        "familyFatherName",
+        "fatherOccupation",
+        "fatherAnnualIncome",
+        "familyMotherName",
+        "motherOccupation",
+        "motherAnnualIncome",
+        "totalAnnualFamilyIncome",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "familyMembersCount",
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 11,
+      "section": "Section C: Family and Income Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 11,
+      "missing_count": 1,
+      "filled_fields": [
+        "familyFatherName",
+        "fatherOccupation",
+        "fatherAnnualIncome",
+        "familyMotherName",
+        "motherOccupation",
+        "motherAnnualIncome",
+        "totalAnnualFamilyIncome",
+        "familyMembersCount",
+        "incomeCertificateNumber",
+        "issuingAuthority",
+        "issueDate"
+      ],
+      "missing_fields": [
+        "earningMembersCount"
+      ]
+    },
+    {
+      "step": 12,
+      "section": "Section D: 10th Standard Academic Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 2,
+      "filled_fields": [
+        "tenthSchoolName",
+        "tenthBoardName",
+        "tenthYearOfPassing",
+        "tenthMaxMarks",
+        "tenthMarksObtained"
+      ],
+      "missing_fields": [
+        "tenthSchoolLocation",
+        "tenthRollNumber"
+      ]
+    },
+    {
+      "step": 13,
+      "section": "Section D: 10th Standard Academic Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 6,
+      "missing_count": 1,
+      "filled_fields": [
+        "tenthSchoolName",
+        "tenthBoardName",
+        "tenthSchoolLocation",
+        "tenthYearOfPassing",
+        "tenthMaxMarks",
+        "tenthMarksObtained"
+      ],
+      "missing_fields": [
+        "tenthRollNumber"
+      ]
+    },
+    {
+      "step": 14,
+      "section": "Section E: 12th Standard Academic Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 6,
+      "missing_count": 1,
+      "filled_fields": [
+        "twelfthSchoolName",
+        "twelfthBoard",
+        "twelfthStream",
+        "twelfthYearOfPassing",
+        "twelfthMaxMarks",
+        "twelfthMarksObtained"
+      ],
+      "missing_fields": [
+        "twelfthRollNumber"
+      ]
+    },
+    {
+      "step": 15,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 4,
+      "missing_count": 1,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "courseName"
+      ]
+    },
+    {
+      "step": 16,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 8,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "courseName",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "institutionType",
+        "aisheCode",
+        "degreeType",
+        "departmentStream",
+        "currentSemester",
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 17,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 5,
+      "missing_count": 7,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "courseName",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "aisheCode",
+        "degreeType",
+        "departmentStream",
+        "currentSemester",
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 18,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 6,
+      "missing_count": 6,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "degreeType",
+        "departmentStream",
+        "currentSemester",
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 19,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 6,
+      "missing_count": 5,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "departmentStream",
+        "currentSemester",
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 20,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 7,
+      "missing_count": 4,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "currentSemester",
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 21,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 7,
+      "missing_count": 3,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "admissionYear",
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 22,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 23,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 24,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 25,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 26,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 27,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 28,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 29,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 30,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 31,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 32,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 33,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 34,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 35,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 36,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 37,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 38,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    },
+    {
+      "step": 39,
+      "section": "Section F: Current Education Details",
+      "workflow_state": "WAIT_FOR_MISSING_INFORMATION",
+      "filled_count": 8,
+      "missing_count": 2,
+      "filled_fields": [
+        "institutionName",
+        "institutionState",
+        "institutionDistrict",
+        "aisheCode",
+        "courseName",
+        "departmentStream",
+        "admissionYear",
+        "enrollmentNumber"
+      ],
+      "missing_fields": [
+        "previousExamMarks",
+        "previousExamPercentage"
+      ]
+    }
+  ],
+  "bank_result_state": "WAIT_FOR_BANK_DETAILS",
+  "documents_execute_state": "NO_DOCUMENT_SLOTS",
+  "matched_uploads": [],
+  "missing_documents": [],
+  "preview_state": "WAIT_FOR_MISSING_DOCUMENT",
+  "preview_blocks_count": 0
+}

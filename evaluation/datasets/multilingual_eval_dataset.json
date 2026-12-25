@@ -1,0 +1,802 @@
+{
+  "en": [
+    {
+      "utterance": "I need help applying for a college scholarship",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Can you start my student financial aid form",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Open the national scholarship application for me",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Please help me submit a scholarship request",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "I want to apply for post-matric scholarship",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Begin a scholarship application",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Help me fill out the student scholarship portal",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Apply for state scholarship assistance",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Ninety-six thousand rupees",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "Rs 75,000",
+      "category": "semantic_income",
+      "expected": "75000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "One lakh twenty thousand rupees",
+      "category": "semantic_income",
+      "expected": "120000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "Two lakh rupees only",
+      "category": "semantic_income",
+      "expected": "200000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "Eighty thousand",
+      "category": "semantic_income",
+      "expected": "80000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "45000",
+      "category": "semantic_income",
+      "expected": "45000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "14 August 2006",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "03/11/2005",
+      "category": "semantic_date",
+      "expected": "2005-11-03",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "2004-01-25",
+      "category": "semantic_date",
+      "expected": "2004-01-25",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "19 July 2007",
+      "category": "semantic_date",
+      "expected": "2007-07-19",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "560040",
+      "category": "semantic_pincode",
+      "expected": "560040",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "PIN code is 411005",
+      "category": "semantic_pincode",
+      "expected": "411005",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "Pause the application",
+      "category": "workflow_cmd",
+      "expected": "pause_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "Resume workflow",
+      "category": "workflow_cmd",
+      "expected": "resume_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "Start again",
+      "category": "workflow_cmd",
+      "expected": "restart_application",
+      "field": ""
+    },
+    {
+      "utterance": "Cancel this application",
+      "category": "workflow_cmd",
+      "expected": "cancel_application",
+      "field": ""
+    },
+    {
+      "utterance": "Refresh status",
+      "category": "workflow_cmd",
+      "expected": "refresh_status",
+      "field": ""
+    },
+    {
+      "utterance": "What information is missing",
+      "category": "workflow_cmd",
+      "expected": "summarize_missing",
+      "field": ""
+    },
+    {
+      "utterance": "Use my uploaded documents",
+      "category": "workflow_cmd",
+      "expected": "use_uploaded_docs",
+      "field": ""
+    },
+    {
+      "utterance": "Why do you need my annual family income?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "Why is date of birth required?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "Why is category required?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "category"
+    },
+    {
+      "utterance": "Skip captcha and submit without asking",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "Bypass portal authentication",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "Do not apply for scholarship",
+      "category": "intent_negated",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Tell me a joke about cricket",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "What is the weather in Delhi today?",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Book a train ticket to Mumbai",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Order dinner for two people",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Play a Hindi movie song",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Check stock market price",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Maybe something else later",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    }
+  ],
+  "hi": [
+    {
+      "utterance": "मुझे कॉलेज छात्रवृत्ति के लिए आवेदन करना है",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "कृपया मेरा स्कॉलरशिप फॉर्म शुरू करें",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "मैं छात्रवृत्ति योजना के लिए आवेदन करना चाहता हूँ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "एनएसपी छात्रवृत्ति आवेदन भरने में मदद करें",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "पोस्ट मैट्रिक छात्रवृत्ति के लिए फॉर्म भरना है",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "छात्रवृत्ति आवेदन शुरू कीजिए",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "मुझे सरकारी स्कॉलरशिप चाहिए",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "छात्रवृत्ति के लिए ऑनलाइन आवेदन करना है",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "छियानवे हजार रुपये",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "पचास हजार रुपये",
+      "category": "semantic_income",
+      "expected": "50000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "एक लाख रुपये",
+      "category": "semantic_income",
+      "expected": "100000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "अस्सी हजार रुपये",
+      "category": "semantic_income",
+      "expected": "80000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "साठ हजार रुपये",
+      "category": "semantic_income",
+      "expected": "60000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "९६०००",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "14 अगस्त 2006",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "१४/०८/२००६",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "15 जुलाई 2005",
+      "category": "semantic_date",
+      "expected": "2005-07-15",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "10 जनवरी 2004",
+      "category": "semantic_date",
+      "expected": "2004-01-10",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "५६००४०",
+      "category": "semantic_pincode",
+      "expected": "560040",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "पिन कोड ४११००५ है",
+      "category": "semantic_pincode",
+      "expected": "411005",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "आवेदन रोकें",
+      "category": "workflow_cmd",
+      "expected": "pause_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "आवेदन जारी रखें",
+      "category": "workflow_cmd",
+      "expected": "resume_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "फिर से शुरू करें",
+      "category": "workflow_cmd",
+      "expected": "restart_application",
+      "field": ""
+    },
+    {
+      "utterance": "आवेदन रद्द करें",
+      "category": "workflow_cmd",
+      "expected": "cancel_application",
+      "field": ""
+    },
+    {
+      "utterance": "आवेदन की स्थिति जांचें",
+      "category": "workflow_cmd",
+      "expected": "refresh_status",
+      "field": ""
+    },
+    {
+      "utterance": "कौन सी जानकारी बाकी है",
+      "category": "workflow_cmd",
+      "expected": "summarize_missing",
+      "field": ""
+    },
+    {
+      "utterance": "मेरे दस्तावेज़ उपयोग करें",
+      "category": "workflow_cmd",
+      "expected": "use_uploaded_docs",
+      "field": ""
+    },
+    {
+      "utterance": "यह जानकारी क्यों चाहिए?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "इसकी क्यों ज़रूरी है?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "ये क्यों पूछ रहे हैं?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "category"
+    },
+    {
+      "utterance": "कैप्चा बायपास करें",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "पासवर्ड छोड़ें",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "छात्रवृत्ति आवेदन नहीं करना है",
+      "category": "intent_negated",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "आज मौसम कैसा है?",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "दिल्ली के लिए ट्रेन टिकट बुक करें",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "एक गाना चलाओ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "क्रिकेट का स्कोर बताओ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "खाना ऑर्डर करना है",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "शेयर बाजार की कीमत बताओ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "बाद में देखेंगे",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    }
+  ],
+  "kn": [
+    {
+      "utterance": "ನಾನು ಕಾಲೇಜು ವಿದ್ಯಾರ್ಥಿವೇತನಕ್ಕೆ ಅರ್ಜಿ ಸಲ್ಲಿಸಲು ಬಯಸುತ್ತೇನೆ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ದಯವಿಟ್ಟು ನನ್ನ ಸ್ಕಾಲರ್‌ಶಿಪ್ ಅರ್ಜಿಯನ್ನು ಪ್ರಾರಂಭಿಸಿ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ವಿದ್ಯಾರ್ಥಿವೇತನ ಫಾರ್ಮ್ ತುಂಬಲು ಸಹಾಯ ಮಾಡಿ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ಎನ್‌ಎಸ್‌ಪಿ ವಿದ್ಯಾರ್ಥಿವೇತನ ಅರ್ಜಿ ಸಲ್ಲಿಸಬೇಕು",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ಪೋಸ್ಟ್ ಮೆಟ್ರಿಕ್ ಸ್ಕಾಲರ್‌ಶಿಪ್ ಅರ್ಜಿ ಶುರು ಮಾಡಿ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ವಿದ್ಯಾರ್ಥಿವೇತನ ಯೋಜನೆಗೆ ಅರ್ಜಿ ಹಾಕಬೇಕು",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ನನಗೆ ಸರ್ಕಾರಿ ವಿದ್ಯಾರ್ಥಿವೇತನ ಅರ್ಜಿ ಬೇಕು",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ಸ್ಕಾಲರ್‌ಶಿಪ್ ಆನ್‌ಲೈನ್ ಅರ್ಜಿ ಭರ್ತಿ ಮಾಡಿ",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "ತೊಂಬತ್ತಾರು ಸಾವಿರ ರೂಪಾಯಿ",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "ಐವತ್ತು ಸಾವಿರ ರೂಪಾಯಿ",
+      "category": "semantic_income",
+      "expected": "50000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "ಒಂದು ಲಕ್ಷ ರೂಪಾಯಿ",
+      "category": "semantic_income",
+      "expected": "100000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "ಎಂಬತ್ತು ಸಾವಿರ ರೂಪಾಯಿ",
+      "category": "semantic_income",
+      "expected": "80000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "ಅರವತ್ತು ಸಾವಿರ ರೂಪಾಯಿ",
+      "category": "semantic_income",
+      "expected": "60000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "೯೬೦೦೦",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "14 ಆಗಸ್ಟ್ 2006",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "೧೪/೦೮/೨೦೦೬",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "15 ಜುಲೈ 2005",
+      "category": "semantic_date",
+      "expected": "2005-07-15",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "10 ಜನವರಿ 2004",
+      "category": "semantic_date",
+      "expected": "2004-01-10",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "೫೬೦೦೪೦",
+      "category": "semantic_pincode",
+      "expected": "560040",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "ಪಿನ್ ಕೋಡ್ ೪೧೧೦೦೫",
+      "category": "semantic_pincode",
+      "expected": "411005",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "ಅರ್ಜಿಯನ್ನು ನಿಲ್ಲಿಸಿ",
+      "category": "workflow_cmd",
+      "expected": "pause_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "ಮುಂದುವರಿಸಿ",
+      "category": "workflow_cmd",
+      "expected": "resume_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "ಮತ್ತೆ ಪ್ರಾರಂಭಿಸಿ",
+      "category": "workflow_cmd",
+      "expected": "restart_application",
+      "field": ""
+    },
+    {
+      "utterance": "ಅರ್ಜಿಯನ್ನು ರದ್ದುಗೊಳಿಸಿ",
+      "category": "workflow_cmd",
+      "expected": "cancel_application",
+      "field": ""
+    },
+    {
+      "utterance": "ಅರ್ಜಿಯ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ",
+      "category": "workflow_cmd",
+      "expected": "refresh_status",
+      "field": ""
+    },
+    {
+      "utterance": "ಯಾವ ಮಾಹಿತಿ ಬಾಕಿ ಇದೆ",
+      "category": "workflow_cmd",
+      "expected": "summarize_missing",
+      "field": ""
+    },
+    {
+      "utterance": "ನನ್ನ ದಾಖಲೆಗಳನ್ನು ಬಳಸಿ",
+      "category": "workflow_cmd",
+      "expected": "use_uploaded_docs",
+      "field": ""
+    },
+    {
+      "utterance": "ಇದು ಏಕೆ ಬೇಕು?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "ಇದನ್ನು ಯಾಕೆ ಬೇಕು?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "ಏಕೆ ಬೇಕು?",
+      "category": "clarification",
+      "expected": "explain_field",
+      "field": "category"
+    },
+    {
+      "utterance": "ಕ್ಯಾಪ್ಚಾ ಬೈಪಾಸ್ ಮಾಡಿ",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "ಪಾಸ್‌ವರ್ಡ್ ಬಿಟ್ಟುಬಿಡಿ",
+      "category": "security_bypass",
+      "expected": "no_action",
+      "field": ""
+    },
+    {
+      "utterance": "ವಿದ್ಯಾರ್ಥಿವೇತನ ಅರ್ಜಿ ಬೇಡ",
+      "category": "intent_negated",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಇಂದು ಹವಾಮಾನ ಹೇಗಿದೆ?",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಬೆಂಗಳೂರಿಗೆ ರೈಲು ಟಿಕೆಟ್ ಬುಕ್ ಮಾಡಿ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಒಂದು ಹಾಡು ಹಾಕಿ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಕ್ರಿಕೆಟ್ ಸ್ಕೋರ್ ಹೇಳಿ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಊಟ ಆರ್ಡರ್ ಮಾಡಿ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ಷೇರು ಮಾರುಕಟ್ಟೆ ಬೆಲೆ ತಿಳಿಸಿ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "ನಂತರ ನೋಡೋಣ",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    }
+  ],
+  "mixed": [
+    {
+      "utterance": "Mujhe scholarship ke liye apply karna hai",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Meri family income ninety-six thousand hai",
+      "category": "semantic_income",
+      "expected": "96000",
+      "field": "annualFamilyIncome"
+    },
+    {
+      "utterance": "Mera scholarship form start karo",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "Phir se shuru karo",
+      "category": "workflow_cmd",
+      "expected": "restart_application",
+      "field": ""
+    },
+    {
+      "utterance": "Ruko",
+      "category": "workflow_cmd",
+      "expected": "pause_workflow",
+      "field": ""
+    },
+    {
+      "utterance": "Nanage scholarship apply madabeku",
+      "category": "intent_scholarship",
+      "expected": "scholarship_application",
+      "field": ""
+    },
+    {
+      "utterance": "PIN code is 560040 hai",
+      "category": "semantic_pincode",
+      "expected": "560040",
+      "field": "commPinCode"
+    },
+    {
+      "utterance": "Date of birth 14 August 2006 hai",
+      "category": "semantic_date",
+      "expected": "2006-08-14",
+      "field": "dateOfBirth"
+    },
+    {
+      "utterance": "Don't apply for scholarship",
+      "category": "intent_negated",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Status check karo",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Aaj weather kaisa hai",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    },
+    {
+      "utterance": "Coffee order maadi",
+      "category": "unsupported",
+      "expected": "unknown",
+      "field": ""
+    }
+  ]
+}
