@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -209,7 +210,8 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
     if (picked == null || !mounted) return;
 
     final file = File(picked.path);
-    if (!await file.exists()) {
+    final inMemoryBytes = picked.bytes;
+    if (inMemoryBytes == null && !await file.exists()) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -235,7 +237,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
       return;
     }
 
-    final len = await file.length();
+    final len = inMemoryBytes != null ? inMemoryBytes.length : await file.length();
     if (len <= 0) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -266,12 +268,21 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
 
     setState(() => _isExtractingDocument = true);
     try {
-      await AuthProfileService().uploadDocument(
-        authToken: token,
-        file: file,
-        category: slotKey,
-        filename: picked.name,
-      );
+      if (inMemoryBytes != null) {
+        await AuthProfileService().uploadDocumentBytes(
+          authToken: token,
+          bytes: inMemoryBytes,
+          filename: picked.name,
+          category: slotKey,
+        );
+      } else {
+        await AuthProfileService().uploadDocument(
+          authToken: token,
+          file: file,
+          category: slotKey,
+          filename: picked.name,
+        );
+      }
       if (!mounted) return;
       await controller.executeDocumentUploads();
     } catch (e) {
@@ -303,13 +314,19 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
     final picked = useCamera ? await ocr.capturePhoto() : await ocr.pickDocument();
     if (picked == null || !mounted) return;
 
-    await _extractAndReviewFile(controller, File(picked.path), displayName: picked.name);
+    await _extractAndReviewFile(
+      controller,
+      File(picked.path),
+      displayName: picked.name,
+      rawBytes: picked.bytes,
+    );
   }
 
   Future<void> _extractAndReviewFile(
     WorkflowController controller,
     File file, {
     String? displayName,
+    Uint8List? rawBytes,
   }) async {
     final ocr = widget.documentOcrService;
     if (ocr == null) return;
@@ -319,6 +336,7 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
       final result = await ocr.extractDocument(
         file,
         authToken: controller.authToken,
+        rawBytes: rawBytes,
       );
       if (!mounted) return;
       if (result.fields.isEmpty) {
@@ -341,10 +359,18 @@ class _ActionVaniHomeScreenState extends State<ActionVaniHomeScreen> {
           controller.authToken != null &&
           controller.authToken!.isNotEmpty) {
         try {
-          await AuthProfileService().uploadDocument(
-            authToken: controller.authToken!,
-            file: file,
-          );
+          if (rawBytes != null) {
+            await AuthProfileService().uploadDocumentBytes(
+              authToken: controller.authToken!,
+              bytes: rawBytes,
+              filename: displayName ?? 'document',
+            );
+          } else {
+            await AuthProfileService().uploadDocument(
+              authToken: controller.authToken!,
+              file: file,
+            );
+          }
         } catch (_) {
           // Proceed to executeDocumentUploads even if upload fails so slot feedback surfaces.
         }

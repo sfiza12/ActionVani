@@ -1265,8 +1265,14 @@ class WorkflowOrchestrator:
         authorization: _SubmissionAuthorization,
         draft_revision: int,
     ) -> dict[str, Any]:
-        if self._nssap_submission_result is not None and self._nssap_submission_result.get("success"):
-            return self._error("duplicate_submission", "This application has already been submitted.")
+        if self._nssap_submission_result is not None:
+            if self._nssap_submission_result.get("success"):
+                return self._error("duplicate_submission", "This application has already been submitted.")
+            if self._nssap_submission_result.get("workflow_state") == "SUBMISSION_OUTCOME_UNKNOWN":
+                return self._error(
+                    "submission_outcome_unknown_latched",
+                    "A previous submission attempt had an unknown outcome. Please verify the portal status and reset before retrying.",
+                )
         if self._nssap_submission_in_flight:
             return self._error("submission_in_progress", "Submission is already in progress.")
 
@@ -1339,11 +1345,13 @@ class WorkflowOrchestrator:
                             "workflow_state": "SUBMISSION_FAILED",
                             "portal_message": err_box.first.inner_text().strip(),
                         }
-                    return {
+                    unknown_outcome = {
                         "success": False,
                         "workflow_state": "SUBMISSION_OUTCOME_UNKNOWN",
                         "portal_message": "I couldn't confirm whether the portal received your application. Please check the current status before allowing another submission.",
                     }
+                    self._nssap_submission_result = unknown_outcome
+                    return unknown_outcome
 
             ref_info = page.evaluate(
                 """() => {
@@ -1372,11 +1380,13 @@ class WorkflowOrchestrator:
             ) or {}
             ref_no = str(ref_info.get("referenceNumber") or "").strip()
             if not ref_no:
-                return {
+                unknown_outcome = {
                     "success": False,
                     "workflow_state": "SUBMISSION_OUTCOME_UNKNOWN",
                     "portal_message": "Portal acknowledgement page opened, but no reference number could be extracted.",
                 }
+                self._nssap_submission_result = unknown_outcome
+                return unknown_outcome
 
             receipt_id = re.sub(r"[^A-Za-z0-9_-]", "_", ref_no)[:64]
             capture = self._capture_nssap_pdf_download(page, user_id=user_id, receipt_id=receipt_id, reference_number=ref_no)
@@ -1402,6 +1412,14 @@ class WorkflowOrchestrator:
             return outcome
         except Exception:
             logger.exception("Guarded NSSAP submission failed")
+            if self._nssap_submission_in_flight:
+                unknown_outcome = {
+                    "success": False,
+                    "workflow_state": "SUBMISSION_OUTCOME_UNKNOWN",
+                    "portal_message": "Submission click occurred, but receipt verification failed. Please check the portal status before retrying.",
+                }
+                self._nssap_submission_result = unknown_outcome
+                return unknown_outcome
             return self._error("submission_error", "Could not complete NSSAP submission.")
         finally:
             self._nssap_submission_in_flight = False

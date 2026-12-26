@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'database/app_database.dart';
@@ -131,8 +132,10 @@ class _ActionVaniAppState extends State<ActionVaniApp> {
       _ownsSessionService = false;
       return _sessionService = widget.sessionService!;
     }
-    _database = (widget.databaseFactory ?? AppDatabase.new)();
-    _sessionDao = SessionDao(_database!);
+    if (!kIsWeb) {
+      _database = (widget.databaseFactory ?? AppDatabase.new)();
+      _sessionDao = SessionDao(_database!);
+    }
     _ownsSessionService = true;
     return _sessionService = SessionService(sessionDao: _sessionDao);
   }

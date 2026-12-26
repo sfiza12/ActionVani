@@ -822,14 +822,28 @@ class ProfileStore:
                     unchanged_fields.append(k)
                 merged_fields[k] = entry
 
-        # Preserve any previously verified fields not re-emitted unless superseded
+        # Preserve any previously verified non-noise fields not re-emitted unless superseded
         if isinstance(old_fields, dict):
             for k, old_item in old_fields.items():
-                if k not in merged_fields and isinstance(old_item, dict) and old_item.get("value"):
+                if (
+                    not str(k).startswith("extra_")
+                    and k not in merged_fields
+                    and isinstance(old_item, dict)
+                    and old_item.get("value")
+                ):
                     merged_fields[k] = dict(old_item)
 
         has_changes = bool(changed_fields or new_fields or (new_doc_type != old_doc_type))
         requires_review = has_changes or not was_verified
+
+        academic_level = _infer_academic_level_for_store(
+            doc_type=new_doc_type,
+            category=str(row["category"] or "general"),
+            filename=str(row["filename"] or ""),
+            fields=merged_fields,
+            explicit_level=extraction.get("academic_level"),
+        )
+        now = _now_iso()
 
         with self._connect() as conn:
             conn.execute(
@@ -849,6 +863,39 @@ class ProfileStore:
                     "WHERE user_id = ? AND source_document_id = ?",
                     (user_id, document_id),
                 )
+                for raw_fk, meta in merged_fields.items():
+                    if raw_fk in _RESTRICTED_BANK_PROFILE_KEYS or str(raw_fk).startswith("extra_"):
+                        continue
+                    fk = _profile_field_key_for_doc(raw_fk, academic_level)
+                    conn.execute(
+                        """
+                        INSERT INTO profile_fields (
+                            user_id, field_key, field_value, confidence, source_document_id,
+                            source_page, verified, conflict_flag, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+                        ON CONFLICT(user_id, field_key) DO UPDATE SET
+                            field_value = CASE
+                                WHEN profile_fields.verified = 1 THEN profile_fields.field_value
+                                WHEN profile_fields.source_document_id = excluded.source_document_id THEN excluded.field_value
+                                ELSE profile_fields.field_value
+                            END,
+                            confidence = CASE
+                                WHEN profile_fields.verified = 1 THEN profile_fields.confidence
+                                WHEN profile_fields.source_document_id = excluded.source_document_id THEN excluded.confidence
+                                ELSE profile_fields.confidence
+                            END,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            user_id,
+                            fk,
+                            str(meta["value"]),
+                            meta.get("confidence"),
+                            document_id,
+                            int(meta.get("source_page") or 1),
+                            now,
+                        ),
+                    )
 
         return {
             "document_id": document_id,

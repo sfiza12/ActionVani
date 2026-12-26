@@ -1,0 +1,768 @@
+/* ==========================================================================
+   National Student Scholarship Assistance Portal (NSSAP)
+   Mobile-First Responsive Layout Architecture
+   Breakpoints:
+     - Mobile:  320px–767px (default)
+     - Tablet:  768px–1023px
+     - Laptop:  1024px–1439px
+     - Desktop: 1440px+
+   ========================================================================== */
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--page-background);
+}
+
+.portal-container {
+  width: 100%;
+  max-width: var(--container-max);
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.page-content-wrap {
+  padding-top: 20px;
+  padding-bottom: 36px;
+}
+
+.main-content-area {
+  flex: 1 0 auto;
+  width: 100%;
+}
+
+/* --------------------------------------------------------------------------
+   A. Compact Utility Bar & Demo Disclaimer Strip
+   -------------------------------------------------------------------------- */
+.utility-bar {
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  border-bottom: 1px solid var(--primary-blue);
+  font-size: 0.8125rem;
+}
+
+.utility-bar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 6px 0;
+}
+
+.utility-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.utility-link,
+.utility-text-btn {
+  color: var(--surface-white);
+  text-decoration: none;
+  font-weight: 500;
+  padding: 4px 2px;
+  white-space: nowrap;
+  background: transparent;
+  border: none;
+  font-family: var(--font-family-base);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.utility-link:hover,
+.utility-text-btn:hover {
+  color: var(--assistant-highlight);
+  text-decoration: underline;
+}
+
+.utility-divider {
+  color: var(--assistant-highlight);
+  opacity: 0.65;
+  user-select: none;
+}
+
+.utility-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.utility-btn {
+  background-color: transparent;
+  color: var(--surface-white);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: var(--radius-subtle);
+  padding: 2px 7px;
+  min-height: 28px;
+  min-width: 28px;
+  font-family: var(--font-family-base);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.utility-btn:hover,
+.utility-btn[aria-pressed='true'] {
+  background-color: var(--surface-white);
+  color: var(--primary-navy);
+}
+
+.demo-disclaimer-strip {
+  background-color: var(--assistant-background);
+  border-bottom: 1px solid var(--border-color);
+  color: var(--primary-navy);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: center;
+  padding: 6px 16px;
+}
+
+/* --------------------------------------------------------------------------
+   B. Portal Header (Fictional NSSAP Logo, Title, Subtitle, Academic Year)
+   -------------------------------------------------------------------------- */
+.portal-header {
+  background-color: var(--surface-white);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.portal-header-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+}
+
+.portal-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-decoration: none;
+  color: inherit;
+  min-width: 0;
+}
+
+.portal-brand:hover {
+  color: inherit;
+}
+
+.nssap-emblem {
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  border: 2px solid var(--primary-blue);
+  outline: 1px solid var(--primary-navy);
+  outline-offset: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.1;
+  user-select: none;
+}
+
+.nssap-emblem-code {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nssap-emblem-sub {
+  font-size: 0.625rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  border-top: 1px solid rgba(255, 255, 255, 0.45);
+  margin-top: 3px;
+  padding-top: 2px;
+}
+
+.portal-brand-text {
+  min-width: 0;
+}
+
+.portal-title {
+  margin: 0;
+  font-size: clamp(1.05rem, 2.2vw, 1.45rem);
+  font-weight: 700;
+  color: var(--primary-navy);
+  line-height: 1.25;
+}
+
+.portal-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.academic-year-box {
+  border: 1px solid var(--border-color);
+  background-color: var(--page-background);
+  padding: 8px 14px;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.academic-year-label {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.academic-year-value {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   C. Main Navigation (Rectangular Bar + Mobile Hamburger Collapse)
+   -------------------------------------------------------------------------- */
+.main-nav {
+  background-color: var(--primary-blue);
+  border-bottom: 2px solid var(--primary-navy);
+}
+
+.main-nav-mobile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
+.main-nav-mobile-label {
+  color: var(--surface-white);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.nav-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius-subtle);
+  font-family: var(--font-family-base);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nav-list {
+  display: none;
+  flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 8px;
+}
+
+.nav-list.is-open {
+  display: flex;
+}
+
+.nav-item {
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 14px;
+  color: var(--surface-white);
+  text-decoration: none;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast);
+}
+
+.nav-link:hover,
+.nav-link.is-active {
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  text-decoration: none;
+}
+
+/* --------------------------------------------------------------------------
+   D. Landing Page Hero, Schemes, and Instructions
+   -------------------------------------------------------------------------- */
+.hero-banner {
+  background-color: var(--surface-white);
+  border: 1px solid var(--border-color);
+  border-top: 3px solid var(--primary-navy);
+  margin-bottom: 1.5rem;
+}
+
+.hero-content {
+  padding: 24px 20px;
+}
+
+.hero-kicker {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--primary-blue);
+  margin-bottom: 0.5rem;
+}
+
+.hero-description {
+  font-size: 1rem;
+  color: var(--text-secondary);
+  max-width: 62ch;
+  margin-bottom: 1.25rem;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* Scholarship Schemes Grid */
+.schemes-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.scheme-card {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--surface-white);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-subtle);
+}
+
+.scheme-card-header {
+  padding: 12px 16px;
+  background-color: var(--page-background);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.scheme-card-kicker {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.scheme-card-title {
+  margin: 0;
+  font-size: 1.03125rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+}
+
+.scheme-card-body {
+  padding: 16px;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.scheme-card-desc {
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.scheme-eligibility-summary {
+  font-size: 0.84375rem;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  background-color: var(--page-background);
+  border: 1px solid var(--border-color);
+  margin-bottom: 14px;
+}
+
+.scheme-card-footer {
+  margin-top: auto;
+}
+
+/* Important Instructions & Info Row */
+.instructions-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.instruction-block {
+  border: 1px solid var(--border-color);
+  background-color: var(--page-background);
+  padding: 16px;
+}
+
+.guidelines-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.875rem;
+}
+
+.guidelines-list li {
+  margin-bottom: 6px;
+}
+
+.landing-info-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+/* --------------------------------------------------------------------------
+   Dashboard & Inner Page Utilities
+   -------------------------------------------------------------------------- */
+.breadcrumb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  margin-bottom: 1rem;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 16px;
+}
+
+.form-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 1.25rem;
+}
+
+.dashboard-summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 1.25rem;
+}
+
+.summary-tile {
+  background-color: var(--page-background);
+  border: 1px solid var(--border-color);
+  padding: 14px 16px;
+}
+
+.summary-tile-label {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.summary-tile-value {
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-tile-value-sm {
+  font-size: 0.96875rem;
+}
+
+.dashboard-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dashboard-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.profile-dl {
+  margin: 0;
+}
+
+.profile-dl-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.875rem;
+}
+
+.profile-dl-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.profile-dl-row dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.profile-dl-row dd {
+  margin: 0;
+  color: var(--text-primary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.inline-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.mt-sm {
+  margin-top: 12px;
+}
+
+.mt-md {
+  margin-top: 20px;
+}
+
+.mb-0 {
+  margin-bottom: 0;
+}
+
+.mb-sm {
+  margin-bottom: 10px;
+}
+
+/* --------------------------------------------------------------------------
+   Footer
+   -------------------------------------------------------------------------- */
+.portal-footer {
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  border-top: 3px solid var(--primary-blue);
+  margin-top: auto;
+}
+
+.footer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  padding: 26px 0 22px;
+}
+
+.footer-heading {
+  margin: 0 0 10px;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--surface-white);
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.footer-text {
+  margin: 0 0 8px;
+  font-size: 0.84375rem;
+  color: var(--assistant-highlight);
+  line-height: 1.55;
+}
+
+.footer-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.footer-links li {
+  margin-bottom: 6px;
+}
+
+.footer-links a {
+  color: var(--assistant-highlight);
+  text-decoration: none;
+  font-size: 0.84375rem;
+}
+
+.footer-links a:hover {
+  color: var(--surface-white);
+  text-decoration: underline;
+}
+
+.footer-bottom {
+  background-color: #112B49;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  padding: 12px 0;
+  font-size: 0.8125rem;
+  color: var(--assistant-highlight);
+}
+
+.footer-bottom-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Stacked Mobile Table Support (< 640px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 639px) {
+  .portal-table-stack thead {
+    display: none;
+  }
+
+  .portal-table-stack,
+  .portal-table-stack tbody,
+  .portal-table-stack tr,
+  .portal-table-stack td {
+    display: block;
+    width: 100%;
+  }
+
+  .portal-table-stack tr {
+    margin-bottom: 12px;
+    border: 1px solid var(--border-color);
+    background-color: var(--surface-white);
+  }
+
+  .portal-table-stack tbody tr:nth-child(even) {
+    background-color: var(--surface-white);
+  }
+
+  .portal-table-stack td {
+    border: none;
+    border-bottom: 1px solid var(--border-color);
+    padding: 8px 12px;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: right;
+  }
+
+  .portal-table-stack td:last-child {
+    border-bottom: none;
+  }
+
+  .portal-table-stack td::before {
+    content: attr(data-label);
+    font-weight: 700;
+    color: var(--primary-navy);
+    text-align: left;
+    flex-shrink: 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Tablet Breakpoint: 768px–1023px
+   -------------------------------------------------------------------------- */
+@media (min-width: 768px) {
+  .portal-container {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  .page-content-wrap {
+    padding-top: 24px;
+    padding-bottom: 44px;
+  }
+
+  .portal-header-inner {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .academic-year-box {
+    text-align: right;
+  }
+
+  .main-nav-mobile-bar {
+    display: none;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 0;
+  }
+
+  .nav-item {
+    border-top: none;
+    border-right: 1px solid rgba(255, 255, 255, 0.22);
+  }
+
+  .nav-item:first-child {
+    border-left: 1px solid rgba(255, 255, 255, 0.22);
+  }
+
+  .nav-link {
+    padding: 11px 18px;
+  }
+
+  .hero-content {
+    padding: 32px 28px;
+  }
+
+  .schemes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .instructions-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .landing-info-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .form-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .footer-bottom-inner {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Laptop & Desktop Breakpoint: 1024px+
+   -------------------------------------------------------------------------- */
+@media (min-width: 1024px) {
+  .schemes-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .dashboard-two-col {
+    grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+    align-items: start;
+  }
+
+  .footer-grid {
+    grid-template-columns: 1.3fr 1fr 1.2fr 1.3fr;
+  }
+}

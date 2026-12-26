@@ -205,17 +205,32 @@ def get_demo_portal_config() -> DemoPortalConfig:
 
     parsed = urlparse(raw_url)
     origin = _parse_exact_origin(raw_url)
+    extra_hosts = {
+        h.strip().lower()
+        for h in os.environ.get("ACTIONVANI_DEMO_PORTAL_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    }
+    is_local_allowed = (
+        origin is not None
+        and origin[1] in ALLOWED_DEMO_PORTAL_HOSTS
+        and origin[2] == ALLOWED_DEMO_PORTAL_PORT
+    )
+    is_configured_https = (
+        origin is not None
+        and origin[0] == "https"
+        and origin[1] in extra_hosts
+    )
     if (
         origin is None
-        or origin[1] not in ALLOWED_DEMO_PORTAL_HOSTS
-        or origin[2] != ALLOWED_DEMO_PORTAL_PORT
+        or (not is_local_allowed and not is_configured_https)
         or parsed.query
         or parsed.fragment
     ):
         raise SecurityError(
-            "Invalid ACTIONVANI_DEMO_PORTAL_URL: only http(s)://localhost:3000 or http(s)://127.0.0.1:3000 is permitted."
+            "Invalid ACTIONVANI_DEMO_PORTAL_URL: only http(s)://localhost:3000 or an explicitly allowlisted HTTPS portal host is permitted."
         )
-    normalized_url = f"{origin[0]}://{origin[1]}:{origin[2]}"
+    is_default_port = (origin[0] == "https" and origin[2] == 443) or (origin[0] == "http" and origin[2] == 80)
+    normalized_url = f"{origin[0]}://{origin[1]}" if is_default_port else f"{origin[0]}://{origin[1]}:{origin[2]}"
     if parsed.path and parsed.path != "/":
         normalized_url = f"{normalized_url}{parsed.path}"
     return DemoPortalConfig(enabled=True, url=normalized_url, origin=origin)

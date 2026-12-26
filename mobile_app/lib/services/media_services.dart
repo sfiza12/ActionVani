@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'backend_config.dart';
+import 'platform_web_helper.dart';
 import 'sensitive_input.dart';
 
 class SpeechTranscriptionResult {
@@ -134,6 +135,16 @@ class TtsService extends ChangeNotifier {
     if (SensitiveInput.containsSensitiveInput(clean)) {
       return false;
     }
+    if (kIsWeb) {
+      final lang = switch (languageCode) {
+        'hi' => 'hi-IN',
+        'kn' => 'kn-IN',
+        _ => 'en-IN',
+      };
+      webSpeak(clean, languageCode: lang);
+      _lastUnsupportedLanguage = null;
+      return true;
+    }
     try {
       final ok = await _channel.invokeMethod<bool>('speak', <String, dynamic>{
         'text': clean,
@@ -153,6 +164,10 @@ class TtsService extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    if (kIsWeb) {
+      webStopSpeak();
+      return;
+    }
     try {
       await _channel.invokeMethod<bool>('stop');
     } on PlatformException {
@@ -175,6 +190,7 @@ class VoiceInputService {
   final HttpClient Function() _clientFactory;
 
   Future<bool> ensureMicrophonePermission() async {
+    if (kIsWeb) return true;
     try {
       final has = await _channel.invokeMethod<bool>('hasPermission') ?? false;
       if (has) return true;
@@ -187,6 +203,10 @@ class VoiceInputService {
   }
 
   Future<String?> startRecording() async {
+    if (kIsWeb) {
+      final ok = await webStartAudioRecording();
+      return ok ? '__web_audio__' : null;
+    }
     try {
       return await _channel.invokeMethod<String>('startRecording');
     } on PlatformException {
@@ -197,6 +217,10 @@ class VoiceInputService {
   }
 
   Future<String?> stopRecording() async {
+    if (kIsWeb) {
+      _lastWebAudioBytes = await webStopAudioRecording();
+      return _lastWebAudioBytes != null ? '__web_audio__.webm' : null;
+    }
     try {
       return await _channel.invokeMethod<String>('stopRecording');
     } on PlatformException {
@@ -230,15 +254,60 @@ class VoiceInputService {
     }
   }
 
+  static Uint8List? _lastWebAudioBytes;
+
   Future<SpeechTranscriptionResult> uploadAudioFile(
     File audioFile, {
     String? languageCode,
     String? authToken,
   }) async {
+    final Uint8List bytes;
+    final String filename;
+    if (kIsWeb) {
+      final webBytes = _lastWebAudioBytes;
+      _lastWebAudioBytes = null;
+      if (webBytes == null || webBytes.isEmpty) {
+        throw StateError('Recorded audio is empty.');
+      }
+      bytes = webBytes;
+      filename = 'browser_recording.webm';
+      final headers = <String, String>{
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': filename,
+      };
+      if (authToken != null && authToken.trim().isNotEmpty) {
+        headers['Authorization'] = 'Bearer ${authToken.trim()}';
+      }
+      if (languageCode != null && languageCode.isNotEmpty) {
+        headers['X-Language'] = languageCode;
+      }
+      final resp = await webFetch(
+        method: 'POST',
+        url: '$_httpBaseUrl/api/speech/transcribe',
+        headers: headers,
+        bodyBytes: bytes,
+        timeout: const Duration(seconds: 60),
+      );
+      if (resp.statusCode != 200) {
+        throw StateError('Speech transcription failed (${resp.statusCode}).');
+      }
+      final json = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      return SpeechTranscriptionResult(
+        transcript: SensitiveInput.sanitizeDisplayText(
+          json['transcript'] as String?,
+        ),
+        detectedLanguage: (json['detected_language'] as String?) ?? 'en',
+        isMock: json['is_mock'] == true,
+        confidence: (json['confidence'] as num?)?.toDouble(),
+        fallbackReason: json['fallback_reason'] as String?,
+      );
+    }
+
     if (!await audioFile.exists()) {
       throw StateError('Recorded audio file does not exist.');
     }
-    final bytes = await audioFile.readAsBytes();
+    bytes = await audioFile.readAsBytes();
+    filename = audioFile.uri.pathSegments.last;
     if (bytes.isEmpty) {
       throw StateError('Recorded audio file is empty.');
     }
@@ -284,12 +353,14 @@ class PickedDocument {
     required this.name,
     required this.size,
     required this.mimeType,
+    this.bytes,
   });
 
   final String path;
   final String name;
   final int size;
   final String mimeType;
+  final Uint8List? bytes;
 }
 
 /// Validates and uploads document files to `/api/ocr/extract` for user-reviewed
@@ -302,6 +373,18 @@ class DocumentOcrService {
   static const MethodChannel _docChannel = MethodChannel('actionvani/documents');
 
   Future<PickedDocument?> pickDocument() async {
+    if (kIsWeb) {
+      final list = await webPickFiles(multiple: false);
+      if (list.isEmpty) return null;
+      final f = list.first;
+      return PickedDocument(
+        path: f.name,
+        name: f.name,
+        size: f.size,
+        mimeType: f.mimeType,
+        bytes: f.bytes,
+      );
+    }
     try {
       final res = await _docChannel.invokeMapMethod<String, dynamic>('pickDocument');
       if (res == null) return null;
@@ -321,6 +404,20 @@ class DocumentOcrService {
   }
 
   Future<List<PickedDocument>> pickDocuments() async {
+    if (kIsWeb) {
+      final list = await webPickFiles(multiple: true);
+      return list
+          .map(
+            (f) => PickedDocument(
+              path: f.name,
+              name: f.name,
+              size: f.size,
+              mimeType: f.mimeType,
+              bytes: f.bytes,
+            ),
+          )
+          .toList(growable: false);
+    }
     try {
       final rawList = await _docChannel.invokeListMethod<dynamic>('pickDocuments');
       if (rawList == null || rawList.isEmpty) return const <PickedDocument>[];
@@ -387,10 +484,8 @@ class DocumentOcrService {
   Future<OcrExtractionResult> extractDocument(
     File documentFile, {
     String? authToken,
+    Uint8List? rawBytes,
   }) async {
-    if (!await documentFile.exists()) {
-      throw StateError('Selected document file does not exist.');
-    }
     final name = documentFile.uri.pathSegments.isNotEmpty
         ? documentFile.uri.pathSegments.last
         : 'document.png';
@@ -399,8 +494,15 @@ class DocumentOcrService {
     if (!allowedExtensions.contains(ext)) {
       throw ArgumentError('Unsupported document file type: $ext');
     }
-
-    final bytes = await documentFile.readAsBytes();
+    final Uint8List bytes;
+    if (kIsWeb && rawBytes != null) {
+      bytes = rawBytes;
+    } else {
+      if (!await documentFile.exists()) {
+        throw StateError('Selected document file does not exist.');
+      }
+      bytes = await documentFile.readAsBytes();
+    }
     if (bytes.isEmpty) {
       throw StateError('Selected document is empty.');
     }
@@ -697,6 +799,77 @@ class VerifiedProfileSummary {
 
 /// Persistent user registration, login, document vault, and verified profile
 /// API client backed by FastAPI `/api/auth/*`, `/api/documents/*`, and `/api/profile`.
+class SavedPdfResult {
+  const SavedPdfResult({
+    required this.tempFile,
+    required this.displayPath,
+    this.contentUri,
+  });
+
+  final File tempFile;
+  final String displayPath;
+  final String? contentUri;
+}
+
+const MethodChannel _documentsPdfChannel = MethodChannel('actionvani/documents');
+
+Future<SavedPdfResult> savePdfBytesToPhoneDownloads({
+  required List<int> bytes,
+  required String fileName,
+  File? tempFile,
+}) async {
+  if (kIsWeb) {
+    webDownloadBlob(
+      bytes: Uint8List.fromList(bytes),
+      fileName: fileName,
+      mimeType: 'application/pdf',
+    );
+    return SavedPdfResult(
+      tempFile: File(fileName),
+      displayPath: 'Browser Downloads/$fileName',
+    );
+  }
+  final fallbackFile = tempFile ??
+      File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+  if (!await fallbackFile.exists()) {
+    await fallbackFile.writeAsBytes(bytes, flush: true);
+  }
+  if (Platform.isAndroid) {
+    try {
+      final res = await _documentsPdfChannel.invokeMapMethod<String, dynamic>(
+        'savePdfToDownloads',
+        <String, dynamic>{
+          'bytes': Uint8List.fromList(bytes),
+          'fileName': fileName,
+        },
+      );
+      if (res != null && (res['displayPath'] ?? '').toString().isNotEmpty) {
+        return SavedPdfResult(
+          tempFile: fallbackFile,
+          displayPath: res['displayPath'].toString(),
+          contentUri: res['uri']?.toString(),
+        );
+      }
+    } catch (_) {
+      // Fallback to temp file path when platform channel is unavailable (e.g. unit tests)
+    }
+  }
+  return SavedPdfResult(tempFile: fallbackFile, displayPath: fallbackFile.path);
+}
+
+Future<bool> openSavedPdfUri(String? uri) async {
+  if (uri == null || uri.isEmpty || !Platform.isAndroid) return false;
+  try {
+    final ok = await _documentsPdfChannel.invokeMethod<bool>(
+      'openPdf',
+      <String, dynamic>{'uri': uri},
+    );
+    return ok == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 class AuthProfileService {
   AuthProfileService({
     String? httpBaseUrl,
@@ -766,11 +939,50 @@ class AuthProfileService {
       throw StateError('Selected document file does not exist.');
     }
     final bytes = await file.readAsBytes();
+    final resolvedName = (filename != null && filename.trim().isNotEmpty)
+        ? filename.trim()
+        : file.uri.pathSegments.last;
+    return uploadDocumentBytes(
+      authToken: authToken,
+      bytes: bytes,
+      filename: resolvedName,
+      category: category,
+    );
+  }
+
+  Future<UploadedDocumentRecord> uploadDocumentBytes({
+    required String authToken,
+    required Uint8List bytes,
+    required String filename,
+    String category = 'general',
+  }) async {
     if (bytes.isEmpty) {
       throw StateError('Selected document file is empty.');
     }
     if (bytes.length > 20 * 1024 * 1024) {
       throw StateError('Selected document exceeds 20 MB limit.');
+    }
+    final resolvedName = filename.trim().isNotEmpty ? filename.trim() : 'document';
+    if (kIsWeb) {
+      final resp = await webFetch(
+        method: 'POST',
+        url: '$_httpBaseUrl/api/documents/upload',
+        headers: <String, String>{
+          'Authorization': 'Bearer $authToken',
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': resolvedName,
+          'X-Document-Category': category,
+        },
+        bodyBytes: bytes,
+        timeout: const Duration(seconds: 60),
+      );
+      final bodyText = utf8.decode(resp.bodyBytes);
+      if (resp.statusCode != 200) {
+        throw StateError(_extractError(bodyText, resp.statusCode));
+      }
+      return UploadedDocumentRecord.fromJson(
+        jsonDecode(bodyText) as Map<String, dynamic>,
+      );
     }
     final client = _clientFactory();
     try {
@@ -778,7 +990,7 @@ class AuthProfileService {
       final req = await client.postUrl(uri);
       req.headers.set('Authorization', 'Bearer $authToken');
       req.headers.set('Content-Type', 'application/octet-stream');
-      req.headers.set('X-Filename', (filename != null && filename.trim().isNotEmpty) ? filename.trim() : file.uri.pathSegments.last);
+      req.headers.set('X-Filename', resolvedName);
       req.headers.set('X-Document-Category', category);
       req.add(bytes);
       final resp = await req.close().timeout(const Duration(seconds: 60));
@@ -800,6 +1012,7 @@ class AuthProfileService {
   uploadDocumentsBatch({
     required String authToken,
     required List<({File file, String category})> items,
+    Map<int, Uint8List>? rawBytesByIndex,
     void Function(int index, String status, {UploadedDocumentRecord? record, String? error})?
     onItemUpdate,
   }) async {
@@ -809,11 +1022,21 @@ class AuthProfileService {
       final item = items[i];
       onItemUpdate?.call(i, 'uploading');
       try {
-        final rec = await uploadDocument(
-          authToken: authToken,
-          file: item.file,
-          category: item.category,
-        );
+        final raw = rawBytesByIndex?[i];
+        final rec = raw != null
+            ? await uploadDocumentBytes(
+                authToken: authToken,
+                bytes: raw,
+                filename: item.file.uri.pathSegments.isNotEmpty
+                    ? item.file.uri.pathSegments.last
+                    : 'document',
+                category: item.category,
+              )
+            : await uploadDocument(
+                authToken: authToken,
+                file: item.file,
+                category: item.category,
+              );
         final finalStatus = rec.ocrStatus == 'failed'
             ? 'failed'
             : (rec.extractedFields.isEmpty ? 'review_required' : 'extraction_completed');
@@ -1022,6 +1245,33 @@ class AuthProfileService {
     required String authToken,
     required String receiptId,
   }) async {
+    final res = await downloadPortalReceiptToPhone(
+      authToken: authToken,
+      receiptId: receiptId,
+    );
+    return res.tempFile;
+  }
+
+  Future<SavedPdfResult> downloadPortalReceiptToPhone({
+    required String authToken,
+    required String receiptId,
+  }) async {
+    final fileName = '${receiptId}_acknowledgement.pdf';
+    if (kIsWeb) {
+      final resp = await webFetch(
+        method: 'GET',
+        url: '$_httpBaseUrl/api/portal-receipts/$receiptId/download',
+        headers: <String, String>{'Authorization': 'Bearer $authToken'},
+        timeout: const Duration(seconds: 20),
+      );
+      if (resp.statusCode != 200) {
+        throw StateError('Receipt download failed (${resp.statusCode}).');
+      }
+      return savePdfBytesToPhoneDownloads(
+        bytes: resp.bodyBytes,
+        fileName: fileName,
+      );
+    }
     final client = _clientFactory();
     try {
       final uri = Uri.parse(
@@ -1037,11 +1287,16 @@ class AuthProfileService {
         <int>[],
         (acc, chunk) => acc..addAll(chunk),
       );
+      final fileName = '${receiptId}_acknowledgement.pdf';
       final out = File(
-        '${Directory.systemTemp.path}${Platform.pathSeparator}${receiptId}_acknowledgement.pdf',
+        '${Directory.systemTemp.path}${Platform.pathSeparator}$fileName',
       );
       await out.writeAsBytes(bytes, flush: true);
-      return out;
+      return savePdfBytesToPhoneDownloads(
+        bytes: bytes,
+        fileName: fileName,
+        tempFile: out,
+      );
     } finally {
       client.close(force: true);
     }
@@ -1051,6 +1306,19 @@ class AuthProfileService {
     String path, {
     required String authToken,
   }) async {
+    if (kIsWeb) {
+      final resp = await webFetch(
+        method: 'GET',
+        url: '$_httpBaseUrl$path',
+        headers: <String, String>{'Authorization': 'Bearer $authToken'},
+        timeout: const Duration(seconds: 15),
+      );
+      final bodyText = utf8.decode(resp.bodyBytes);
+      if (resp.statusCode != 200) {
+        throw StateError(_extractError(bodyText, resp.statusCode));
+      }
+      return jsonDecode(bodyText) as Map<String, dynamic>;
+    }
     final client = _clientFactory()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -1095,6 +1363,26 @@ class AuthProfileService {
     Map<String, dynamic>? body,
     String? authToken,
   }) async {
+    if (kIsWeb) {
+      final headers = <String, String>{
+        'Content-Type': 'application/json; charset=utf-8',
+      };
+      if (authToken != null && authToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $authToken';
+      }
+      final resp = await webFetch(
+        method: method,
+        url: '$_httpBaseUrl$path',
+        headers: headers,
+        bodyBytes: body != null ? Uint8List.fromList(utf8.encode(jsonEncode(body))) : null,
+        timeout: const Duration(seconds: 15),
+      );
+      final bodyText = utf8.decode(resp.bodyBytes);
+      if (resp.statusCode != 200) {
+        throw StateError(_extractError(bodyText, resp.statusCode));
+      }
+      return jsonDecode(bodyText) as Map<String, dynamic>;
+    }
     final client = _clientFactory()
       ..connectionTimeout = const Duration(seconds: 6);
     try {

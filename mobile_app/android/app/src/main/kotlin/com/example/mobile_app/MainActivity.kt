@@ -2,6 +2,7 @@ package com.example.mobile_app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -9,6 +10,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -216,7 +218,7 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     pendingDocumentMulti = (call.method == "pickDocuments")
                     pendingDocumentResult = result
-                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pendingDocumentMulti)
@@ -231,8 +233,10 @@ class MainActivity : FlutterFragmentActivity() {
                                 "image/tiff"
                             )
                         )
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    startActivityForResult(intent, REQ_PICK_DOCUMENT)
+                    val chooser = Intent.createChooser(intent, "Select Document")
+                    startActivityForResult(chooser, REQ_PICK_DOCUMENT)
                 }
                 "capturePhoto" -> {
                     if (pendingCameraResult != null) {
@@ -247,12 +251,85 @@ class MainActivity : FlutterFragmentActivity() {
                     pendingCameraResult = result
                     startActivityForResult(intent, REQ_CAPTURE_PHOTO)
                 }
+                "savePdfToDownloads" -> {
+                    val rawBytes = call.argument<ByteArray>("bytes")
+                    val rawName = call.argument<String>("fileName") ?: "actionvani_document.pdf"
+                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val finalName = if (safeName.lowercase().endsWith(".pdf")) safeName else "$safeName.pdf"
+                    if (rawBytes == null || rawBytes.isEmpty()) {
+                        result.error("INVALID_ARGS", "PDF bytes are required.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, finalName)
+                                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                put(MediaStore.Downloads.IS_PENDING, 1)
+                            }
+                            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                            val itemUri = contentResolver.insert(collection, values)
+                                ?: throw IllegalStateException("Failed to create MediaStore download entry.")
+                            contentResolver.openOutputStream(itemUri)?.use { os ->
+                                os.write(rawBytes)
+                                os.flush()
+                            } ?: throw IllegalStateException("Failed to open output stream for PDF.")
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            contentResolver.update(itemUri, values, null, null)
+                            result.success(
+                                mapOf(
+                                    "uri" to itemUri.toString(),
+                                    "displayPath" to "Downloads/$finalName",
+                                    "fileName" to finalName
+                                )
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                            val outFile = File(downloadsDir, finalName)
+                            FileOutputStream(outFile).use { os ->
+                                os.write(rawBytes)
+                                os.flush()
+                            }
+                            result.success(
+                                mapOf(
+                                    "uri" to Uri.fromFile(outFile).toString(),
+                                    "displayPath" to outFile.absolutePath,
+                                    "fileName" to finalName
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        result.error("SAVE_FAILED", e.message ?: "Failed to save PDF.", null)
+                    }
+                }
+                "openPdf" -> {
+                    val uriStr = call.argument<String>("uri")
+                    if (uriStr.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(uriStr), "application/pdf")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(Intent.createChooser(intent, "Open PDF"))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
     private fun copyUriToCache(uri: Uri): Map<String, Any>? {
+        val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
         var displayName = "document_${System.currentTimeMillis()}"
         contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -260,7 +337,19 @@ class MainActivity : FlutterFragmentActivity() {
                 displayName = cursor.getString(nameIdx) ?: displayName
             }
         }
-        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        var safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (!safeName.contains('.')) {
+            val inferredExt = when (mimeType.lowercase()) {
+                "application/pdf" -> ".pdf"
+                "image/jpeg", "image/jpg" -> ".jpg"
+                "image/png" -> ".png"
+                "image/webp" -> ".webp"
+                "image/bmp" -> ".bmp"
+                "image/tiff" -> ".tiff"
+                else -> ""
+            }
+            safeName += inferredExt
+        }
         val outFile = File(cacheDir, "av_doc_${System.currentTimeMillis()}_$safeName")
         contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(outFile).use { output ->
@@ -271,7 +360,7 @@ class MainActivity : FlutterFragmentActivity() {
             "path" to outFile.absolutePath,
             "name" to safeName,
             "size" to outFile.length(),
-            "mimeType" to (contentResolver.getType(uri) ?: "application/octet-stream")
+            "mimeType" to mimeType
         )
     }
 
