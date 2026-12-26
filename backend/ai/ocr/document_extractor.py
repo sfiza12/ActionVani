@@ -1376,8 +1376,11 @@ class DocumentInformationExtractor:
                     elif re.fullmatch(r"[A-Za-z\s]{3,30}", tail):
                         city_cand = tail.title()
             if not city_cand and doc_type not in (DocumentType.PHOTOGRAPH, DocumentType.SIGNATURE):
-                if cm := re.search(r"\b(Bengaluru|Bangalore|Mysuru|Mangaluru|Hubballi|Mumbai|Pune|Delhi|Chennai|Hyderabad|Kolkata)\b", full_text, re.IGNORECASE):
-                    city_cand = "Bengaluru" if cm.group(1).lower() == "bangalore" else cm.group(1).title()
+                # Fallback: extract city/place before a known state or District/PIN in full_text
+                if cm := re.search(r"([A-Za-z]{3,25})[,;\s]+(?:[A-Za-z]+\s+District[,;\s]+)?(?:" + "|".join(re.escape(s) for s in _indian_states) + r")\b", full_text, re.IGNORECASE):
+                    cand = cm.group(1).strip().title()
+                    if cand.lower() not in {"india", "state", "district", "urban", "rural", "stage", "cross", "road"}:
+                        city_cand = cand
             if city_cand:
                 self._set_if_missing_or_noisy(extracted_fields, "city", city_cand)
 
