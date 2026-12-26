@@ -535,3 +535,72 @@ def get_scheme_requirements_endpoint(
         scheme=scheme,
     )
     return evaluate_requirements(scheme=scheme, profile_summary=summary)
+
+
+# ---------------------------------------------------------------------------
+# Persistent NSSAP Demonstration Portal Auth Endpoints
+# ---------------------------------------------------------------------------
+
+
+class NssapLoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class NssapRegisterRequest(BaseModel):
+    fullName: str
+    username: str
+    email: str
+    mobile: str
+    password: str
+    confirmPassword: str | None = None
+    acceptedTerms: bool = True
+
+
+def _extract_nssap_token(request: Request) -> str | None:
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.cookies.get("nssap_session")
+
+
+@router.get("/nssap/me")
+def nssap_me_endpoint(request: Request) -> dict[str, Any]:
+    tok = _extract_nssap_token(request)
+    student = profile_store.get_nssap_portal_session_student(tok)
+    if student is None:
+        return {"authenticated": False, "student": None}
+    return {"authenticated": True, "student": student}
+
+
+@router.post("/nssap/login")
+def nssap_login_endpoint(payload: NssapLoginRequest) -> dict[str, Any]:
+    res = profile_store.login_nssap_portal_account(
+        username=payload.username,
+        password=payload.password,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=401, detail=res.get("error") or "Invalid credentials.")
+    return res
+
+
+@router.post("/nssap/register")
+def nssap_register_endpoint(payload: NssapRegisterRequest) -> dict[str, Any]:
+    res = profile_store.register_nssap_portal_account(
+        full_name=payload.fullName,
+        username=payload.username,
+        email=payload.email,
+        mobile=payload.mobile,
+        password=payload.password,
+        confirm_password=payload.confirmPassword,
+        accepted_terms=payload.acceptedTerms,
+    )
+    if not res.get("success"):
+        return {"success": False, "errors": res.get("errors") or {}}
+    return res
+
+
+@router.post("/nssap/logout")
+def nssap_logout_endpoint(request: Request) -> dict[str, Any]:
+    profile_store.logout_nssap_portal_session(_extract_nssap_token(request))
+    return {"success": True}
