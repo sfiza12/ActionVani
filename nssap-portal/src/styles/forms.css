@@ -1,0 +1,690 @@
+/* ==========================================================================
+   National Student Scholarship Assistance Portal (NSSAP)
+   Structured Government Forms, Progress Tracker, Uploads, Preview, CAPTCHA & Print
+   ========================================================================== */
+
+.btn-danger {
+  background-color: var(--error);
+  color: var(--surface-white);
+  border-color: var(--error);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: #982c2c;
+  border-color: #982c2c;
+  color: var(--surface-white);
+}
+
+.btn-full {
+  width: 100%;
+}
+
+.section-subtitle-text {
+  margin: 4px 0 0;
+  font-size: 0.84375rem;
+  color: var(--text-secondary);
+}
+
+.mandatory-legend {
+  margin: 0 0 1rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+/* Form Field & Validation Styles */
+.form-control-error {
+  border-color: var(--error);
+}
+
+.form-control-readonly {
+  background-color: var(--page-background);
+  color: var(--primary-navy);
+  font-weight: 600;
+}
+
+.form-textarea {
+  min-height: 92px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.form-group-assistant-highlight .form-control {
+  background-color: var(--assistant-background);
+  border-color: var(--primary-blue);
+}
+
+.field-error-text {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--error);
+}
+
+.form-fieldset {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-subtle);
+  padding: 16px;
+  margin: 0 0 1.25rem;
+  background-color: var(--surface-white);
+}
+
+.form-legend {
+  padding: 0 8px;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.checkbox-row input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--primary-navy);
+}
+
+/* Password Visibility Toggle */
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-field {
+  padding-right: 46px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  color: var(--primary-navy);
+}
+
+/* Auth Centered Cards */
+.auth-card-wrap {
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+.auth-card-wrap-wide {
+  max-width: 760px;
+}
+
+.auth-helper-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -4px;
+  margin-bottom: 1rem;
+}
+
+.auth-submit-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-switch-prompt {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.auth-disclaimer-note {
+  margin: 1.25rem 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.78125rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+/* Multi-Column Responsive Form Grids */
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 16px;
+}
+
+/* Section Footer Bar */
+.form-section-footer {
+  margin-top: 1.5rem;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.form-section-footer-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Progress Tracker & Section Navigation */
+.progress-tracker {
+  background-color: var(--surface-white);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-subtle);
+  padding: 16px;
+  margin-bottom: 1.25rem;
+}
+
+.progress-tracker-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-bottom: 8px;
+}
+
+.progress-tracker-heading {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+  margin-right: 10px;
+}
+
+.progress-tracker-stats {
+  font-size: 0.84375rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.progress-autosave-meta {
+  font-size: 0.78125rem;
+  color: var(--text-secondary);
+}
+
+.progress-bar-track {
+  width: 100%;
+  height: 8px;
+  background-color: var(--page-background);
+  border: 1px solid var(--border-color);
+  margin-bottom: 14px;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background-color: var(--primary-blue);
+  transition: width 180ms ease;
+}
+
+.section-nav-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.section-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 10px;
+  background-color: var(--page-background);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-family-base);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.section-nav-btn:hover {
+  border-color: var(--primary-blue);
+  background-color: var(--assistant-background);
+}
+
+.section-nav-btn.is-active {
+  background-color: var(--primary-navy);
+  border-color: var(--primary-navy);
+  color: var(--surface-white);
+}
+
+.section-nav-btn.is-complete:not(.is-active) {
+  border-color: var(--success);
+  background-color: var(--surface-white);
+}
+
+.section-nav-code {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid currentColor;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.section-nav-btn.is-complete:not(.is-active) .section-nav-code {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.section-nav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* File Upload Controls */
+.document-upload-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.file-upload-row {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border-color);
+  background-color: var(--surface-white);
+}
+
+.file-upload-row-error {
+  border-color: var(--error);
+}
+
+.file-upload-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.file-upload-label {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--primary-navy);
+  margin-bottom: 3px;
+}
+
+.file-upload-optional {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.file-upload-meta {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.file-upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.file-attached-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 5px 10px;
+  background-color: var(--assistant-background);
+  border: 1px solid var(--border-color);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+}
+
+.file-status-ok {
+  color: var(--success);
+}
+
+.file-attached-name {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.file-attached-size {
+  color: var(--text-secondary);
+}
+
+.file-progress-wrap {
+  margin-top: 8px;
+}
+
+.file-progress-text {
+  display: block;
+  font-size: 0.78125rem;
+  color: var(--primary-blue);
+  margin-bottom: 4px;
+}
+
+.file-progress-track {
+  width: 100%;
+  max-width: 260px;
+  height: 6px;
+  background-color: var(--page-background);
+  border: 1px solid var(--border-color);
+}
+
+.file-progress-fill {
+  height: 100%;
+  background-color: var(--primary-blue);
+}
+
+/* Preview Blocks */
+.preview-block {
+  margin-bottom: 1.25rem;
+  border: 1px solid var(--border-color);
+}
+
+.preview-block-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background-color: var(--page-background);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.preview-block-title {
+  margin: 0;
+  font-size: 0.96875rem;
+  font-weight: 700;
+  color: var(--primary-navy);
+}
+
+.preview-table th {
+  width: 36%;
+  background-color: var(--page-background);
+  color: var(--primary-navy);
+  font-weight: 600;
+}
+
+/* CAPTCHA & Declaration */
+.captcha-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.captcha-display {
+  padding: 10px 22px;
+  background-color: var(--assistant-background);
+  border: 2px dashed var(--primary-navy);
+  color: var(--primary-navy);
+  font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: 0.35em;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.captcha-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+
+.captcha-verify-wrap {
+  margin-bottom: 1rem;
+}
+
+.declaration-text {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+}
+
+.final-submit-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+
+/* Eligibility & Status Text Helpers */
+.eligibility-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.status-text-success {
+  color: var(--success);
+  font-weight: 700;
+}
+
+.status-text-warning {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.text-muted {
+  color: var(--text-secondary);
+}
+
+.inline-icon {
+  display: inline;
+  vertical-align: text-bottom;
+}
+
+/* Acknowledgement Receipt */
+.receipt-card {
+  max-width: 860px;
+  margin: 0 auto;
+}
+
+.receipt-banner {
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+  padding: 20px;
+  text-align: center;
+  border-bottom: 3px solid var(--primary-blue);
+}
+
+.receipt-banner-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.receipt-banner-subtitle {
+  font-size: 0.9rem;
+  color: var(--assistant-highlight);
+  margin-top: 4px;
+}
+
+.receipt-banner-demo {
+  margin-top: 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--surface-white);
+  border-top: 1px solid rgba(255, 255, 255, 0.28);
+  padding-top: 8px;
+}
+
+.receipt-section-heading {
+  font-size: 1.05rem;
+  color: var(--primary-navy);
+  margin: 0 0 10px;
+}
+
+/* Modal Dialog */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background-color: rgba(24, 59, 99, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 620px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--surface-white);
+  border: 2px solid var(--primary-navy);
+  border-radius: var(--radius-subtle);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background-color: var(--primary-navy);
+  color: var(--surface-white);
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--surface-white);
+}
+
+.modal-close-btn {
+  min-width: 36px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--surface-white);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+}
+
+.modal-body {
+  padding: 18px;
+  overflow-y: auto;
+}
+
+.modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 18px;
+  background-color: var(--page-background);
+  border-top: 1px solid var(--border-color);
+}
+
+/* Developer Simulator Row */
+.dev-sim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* Responsive Breakpoints */
+@media (min-width: 640px) {
+  .file-upload-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .section-nav-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .captcha-input-row {
+    grid-template-columns: minmax(0, 320px) auto;
+  }
+}
+
+@media (min-width: 768px) {
+  .form-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .section-nav-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .section-nav-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+/* Print Formatting for Acknowledgement Receipt */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background-color: #ffffff;
+  }
+
+  .portal-container,
+  .page-content-wrap {
+    max-width: 100%;
+    padding: 0;
+    margin: 0;
+  }
+
+  .receipt-card {
+    border: 1px solid #000000;
+  }
+
+  .receipt-banner {
+    background-color: #ffffff;
+    color: #000000;
+    border-bottom: 2px solid #000000;
+  }
+
+  .receipt-banner-subtitle,
+  .receipt-banner-demo {
+    color: #000000;
+  }
+}

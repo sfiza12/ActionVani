@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: actionvani-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: standard
+    healthCheckPath: /health
+    envVars:
+      - key: ACTIONVANI_DEMO_MODE
+        value: "1"
+      - key: ACTIONVANI_DEMO_PORTAL_ENABLED
+        value: "1"
+      - key: ACTIONVANI_DEMO_SUBMISSION_ENABLED
+        value: "1"
+      - key: ACTIONVANI_HEADLESS
+        value: "1"
+      - key: ACTIONVANI_PLAYWRIGHT_HEADLESS
+        value: "1"
+      - key: ACTIONVANI_USE_MOCK_AI
+        value: "0"
+      - key: ACTIONVANI_USE_MOCK_SPEECH
+        value: "0"
+      - key: ACTIONVANI_DEMO_PORTAL_URL
+        sync: false
+      - key: ACTIONVANI_DEMO_PORTAL_ALLOWED_HOSTS
+        sync: false
+      - key: ACTIONVANI_CORS_ORIGINS
+        sync: false

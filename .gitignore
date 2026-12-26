@@ -116,6 +116,24 @@ build/
 .flutter-plugins-dependencies
 
 # ==========================================
+# DATABASES, UPLOADS, RECEIPTS & SIGNING
+# ==========================================
+
+*.db
+*.sqlite
+*.sqlite3
+backend/uploads/
+backend/portal_receipts/
+backend/.venv-test/
+evaluation/results/tmp_run/
+*.jks
+*.keystore
+mobile_app/android/key.properties
+nssap-portal/node_modules/
+nssap-portal/dist/
+nssap-portal/.nssap-data/
+
+# ==========================================
 # IDE AND EDITOR FILES
 # ==========================================
 

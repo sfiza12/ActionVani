@@ -15,9 +15,11 @@ OCR upload, durable session recovery, and live portal submission are not exposed
 
 import asyncio
 from contextlib import asynccontextmanager
+import os
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from app.api_routes import demo_router, router as api_router
 from app.models import HealthResponse, InfoResponse
 from app.websocket import router as websocket_router
@@ -68,6 +70,16 @@ app = FastAPI(
 app.include_router(websocket_router)
 app.include_router(api_router)
 app.include_router(demo_router)
+
+_cors_raw = os.environ.get("ACTIONVANI_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ---------------------------------------------------------------------------
