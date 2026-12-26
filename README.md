@@ -1,8 +1,18 @@
 # ActionVani
 
-**ActionVani** is a document-aware, conversational AI execution agent that helps citizens complete multi-section government-service applications through natural voice and text interaction on an Android smartphone, using a FastAPI + Playwright backend to inspect and fill live web forms.
+**ActionVani** is a document-aware, conversational AI execution agent that helps citizens complete multi-section government-service applications through natural voice and text interaction on **Android** and **Web**, using a FastAPI + Playwright backend to inspect and fill live web forms.
 
-> **Demonstration Scope Notice:** ActionVani currently targets a locally maintained **National Student Scholarship Assistance Portal (NSSAP)** demonstration application (`http://localhost:3000`) because no authorized integration access to official government portals is configured. NSSAP is a local demonstration target only; no real government applications are filed.
+## Live Links & Release
+
+| Resource | URL |
+| :--- | :--- |
+| **ActionVani Live Web App (Primary Demo)** | https://web-sigma-five-gmxwi9dxx2.vercel.app |
+| **NSSAP Demonstration Portal** | https://nssap-portal.vercel.app |
+| **Android APK Direct Download (`v1.0.0`)** | https://github.com/sfiza12/ActionVani/releases/download/v1.0.0/ActionVani-v1.0.0.apk |
+| **GitHub Release Page** | https://github.com/sfiza12/ActionVani/releases/tag/v1.0.0 |
+| **Backend Health Check** | https://mountains-showcase-drinks-cingular.trycloudflare.com/health |
+
+> **Demonstration Scope & Hosting Notice:** ActionVani targets the **National Student Scholarship Assistance Portal (NSSAP)** demonstration application (`https://nssap-portal.vercel.app`); no real government applications are filed. Because the full AI + Playwright stack peaks at **1,498.2 MB RAM** (exceeding 512 MB free cloud tiers), the FastAPI backend is exposed via a zero-cost **Cloudflare Tunnel** (`trycloudflare.com`), which requires the host laptop to remain online during live evaluation.
 
 ---
 
@@ -39,7 +49,7 @@ ActionVani separates **user interaction** (an accessible Flutter Android app wit
 | **Backend API & Orchestration** | Python 3.11, FastAPI, Uvicorn, WebSockets, SQLite (`profile_store.py`, `receipt_store.py`), `WorkflowRouter`, `WorkflowOrchestrator` |
 | **AI & Document Pipeline** | PyMuPDF (`fitz`), EasyOCR, Whisper (`backend/ai/speech/`), MuRIL (`backend/ai/intent/`), Llama 3 8B via Ollama (`backend/ai/reasoning/`) |
 | **Browser Automation** | Playwright (Chromium, isolated per-session browser contexts), `dom_extractor.py`, `form_filler.py`, `nssap_portal.py` |
-| **Demo Portal (Separate Repo)** | React + TypeScript + Vite (`national-student-scholarship-assistance-portal-(nssap)`, local baseline tag `v1.0-nssap-baseline`, commit `2eb8180`) |
+| **Demo Portal** | React + TypeScript + Vite ([`nssap-portal/`](nssap-portal/)) deployed on Vercel |
 
 ---
 
@@ -54,7 +64,7 @@ flowchart LR
     Orch <--> Semantic["SemanticEngine, CandidateResolver & FieldValidator"]
     Semantic <--> Ollama["Ollama (Llama 3 8B)"]
     API <--> AI["Whisper STT · MuRIL Intent · PyMuPDF + EasyOCR"]
-    Orch <-->|"Playwright DOM & File Upload"| NSSAP["NSSAP Demo Portal (localhost:3000)"]
+    Orch <-->|"Playwright DOM & File Upload"| NSSAP["NSSAP Demo Portal (nssap-portal.vercel.app)"]
 ```
 
 ---
@@ -74,6 +84,10 @@ ActionVani/
 │   └── test/                # Flutter unit and widget integration tests
 ├── docs/                    # Architecture, implementation status, testing, research reference, deployment, roadmap
 ├── evaluation/              # Evaluation reports and benchmark artifacts
+├── nssap-portal/            # React + TypeScript + Vite NSSAP demonstration portal
+├── backend/Dockerfile       # Production container image (Playwright + PyTorch CPU + EasyOCR + Whisper)
+├── render.yaml              # Render Blueprint (requires >= 2 GB RAM plan for full AI + Chromium stack)
+├── .env.example             # Environment variable template
 └── README.md
 ```
 
@@ -126,9 +140,14 @@ See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for full setup and trou
 
 ## Known Limitations
 
-- **Section I Mobile Upload Reliability**: Certain Android file-picker / document upload edge cases remain under active investigation and are targeted in `enhancement/v2`.
-- **Demonstration Target Only**: Only the local NSSAP portal (`localhost:3000` / `127.0.0.1:3000`) is supported; external portals are blocked by security policy.
-- **English Primary Workflow**: Hindi and Kannada code paths are preserved but comprehensive multilingual validation is deferred until English acceptance is complete.
-- **Performance Baseline**: End-to-end latency optimization is deferred to `enhancement/v2` (current Section H→Submission live E2E runs average ~12.4s).
+- **Multi-Platform Deployment**: ActionVani runs on both Android (`ActionVani-v1.0.0.apk`) and Flutter Web (`https://web-sigma-five-gmxwi9dxx2.vercel.app`), sharing the same FastAPI + Playwright + AI backend.
+- **Demonstration Target Only**: Configured for the NSSAP demonstration portal (`https://nssap-portal.vercel.app` or local `http://localhost:3000`); external portals are blocked by security policy.
+- **Tunnel Availability**: The zero-cost Cloudflare Tunnel backend (`https://mountains-showcase-drinks-cingular.trycloudflare.com`) requires the host laptop to remain online; containerized deployment (`backend/Dockerfile` / `render.yaml`) requires >= 2 GB RAM (measured peak: **1,498.2 MB** for PyTorch + EasyOCR + Chromium).
+- **Web vs. Android**: Browser microphone capture uses `MediaRecorder` (`audio/webm`) and PDF downloads use browser Blob downloads (`Downloads`).
+
+## Contributors
+
+- **Priyanka Mandloi** (`priyankamandloi2006@gmail.com`)
+- **S Fiza** (`1dt24cs227@dsatm.edu.in`)
 
 For detailed status, see [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) and [docs/FUTURE_ROADMAP.md](docs/FUTURE_ROADMAP.md).
