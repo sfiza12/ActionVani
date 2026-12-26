@@ -2438,7 +2438,7 @@ class WorkflowRouter:
                 profile_store.upsert_application_record(
                     application_id=f"{auth_uid}:nssap:{sid}",
                     user_id=auth_uid,
-                    portal_origin="http://localhost:3000",
+                    portal_origin=str(get_demo_portal_config().url or "http://localhost:3000").rstrip("/"),
                     portal_name="NSSAP Scholarship Portal",
                     scheme="scholarship",
                     current_section=str(result.get("section_title") or ""),
@@ -2477,7 +2477,7 @@ class WorkflowRouter:
                 ),
                 "demo_portal_banking_allowed": (
                     is_synthetic_demo_banking_allowed()
-                    and is_demo_portal_origin(os.getenv("NSSAP_BASE_URL", "http://localhost:3000"))
+                    and is_demo_portal_origin(str(get_demo_portal_config().url or os.getenv("NSSAP_BASE_URL", "http://localhost:3000")))
                     if wf_state == "WAIT_FOR_BANK_DETAILS"
                     else False
                 ),
@@ -2862,7 +2862,7 @@ class WorkflowRouter:
             return _err(rid, sid, "unauthorized", "User authentication required for banking.")
 
         encrypted = bool(self._session_transport_encrypted.get(sid, False))
-        portal_url = str(data.get("portal_url") or os.getenv("NSSAP_BASE_URL", "http://localhost:3000"))
+        portal_url = str(data.get("portal_url") or get_demo_portal_config().url or os.getenv("NSSAP_BASE_URL", "http://localhost:3000"))
         synthetic_demo = is_demo_banking_permitted(data, portal_url=portal_url)
         if not encrypted and not synthetic_demo:
             return _ok(
@@ -3307,7 +3307,7 @@ class WorkflowRouter:
                 profile_store.upsert_application_record(
                     application_id=f"{auth_uid}:nssap:{sid}",
                     user_id=auth_uid,
-                    portal_origin="http://localhost:3000",
+                    portal_origin=str(get_demo_portal_config().url or "http://localhost:3000").rstrip("/"),
                     portal_name="NSSAP Scholarship Portal",
                     scheme="scholarship",
                     current_section="Submitted",

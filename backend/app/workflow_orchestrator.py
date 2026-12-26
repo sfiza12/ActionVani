@@ -170,7 +170,7 @@ class WorkflowOrchestrator:
     ) -> None:
         self._session_id = session_id
         self._demo_mode = demo_mode
-        self._headless = False if os.environ.get("ACTIONVANI_HEADED") == "1" else headless
+        self._headless = self._resolve_headless_mode(headless)
 
         # Executor: single thread, all Playwright calls go here.
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(
@@ -1813,13 +1813,30 @@ class WorkflowOrchestrator:
     # Synchronous methods – run exclusively on the executor thread
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _resolve_headless_mode(default_headless: bool) -> bool:
+        if os.environ.get("ACTIONVANI_HEADED", "").strip().lower() in ("1", "true", "yes", "on"):
+            return False
+        for key in ("ACTIONVANI_HEADLESS", "ACTIONVANI_PLAYWRIGHT_HEADLESS"):
+            val = os.environ.get(key, "").strip().lower()
+            if val in ("0", "false", "no", "off"):
+                return False
+            if val in ("1", "true", "yes", "on"):
+                return True
+        return default_headless
+
     def _build_security_policy(self, url: Optional[str] = None) -> SecurityPolicy:
         demo_portal = get_demo_portal_config()
-        allowed_origins = (
-            [demo_portal.origin]
-            if demo_portal.enabled and demo_portal.origin is not None
-            else None
-        )
+        allowed_origins: list[tuple[str, str, int]] = []
+        if demo_portal.enabled and demo_portal.origin is not None:
+            allowed_origins.append(demo_portal.origin)
+        pub_backend = os.environ.get("ACTIONVANI_PUBLIC_BACKEND_ORIGIN", "").strip()
+        if pub_backend:
+            from browser.security import _parse_exact_origin
+            parsed_be = _parse_exact_origin(pub_backend)
+            if parsed_be is not None and parsed_be not in allowed_origins:
+                allowed_origins.append(parsed_be)
+        effective_origins = allowed_origins or None
         if self._demo_mode:
             legacy_test_form = Path(__file__).parent.parent / "test_form.html"
             use_legacy = False
@@ -1835,9 +1852,9 @@ class WorkflowOrchestrator:
             return SecurityPolicy(
                 allow_file_scheme=True,
                 allowed_local_file=legacy_test_form if use_legacy else _DEMO_FORM_PATH,
-                allowed_origins=allowed_origins,
+                allowed_origins=effective_origins,
             )
-        return SecurityPolicy(allowed_origins=allowed_origins)
+        return SecurityPolicy(allowed_origins=effective_origins)
 
     def _ensure_browser(self) -> Page:
         """Return the current page, starting the browser lazily if needed."""

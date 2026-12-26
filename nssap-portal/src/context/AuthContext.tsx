@@ -17,13 +17,38 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const NSSAP_API_BASE = String(import.meta.env.VITE_NSSAP_API_BASE || '').replace(/\/$/, '');
+const NSSAP_TOKEN_KEY = 'nssap_demo_session_token';
+
+function getStoredToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(NSSAP_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(NSSAP_TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(NSSAP_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [student, setStudent] = useState<StudentProfile | null>(() => getActiveStudent());
 
   useEffect(() => {
     let active = true;
-    fetch('/api/nssap/me', { credentials: 'include' })
+    const tok = getStoredToken();
+    const headers: Record<string, string> = {};
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    fetch(`${NSSAP_API_BASE}/api/nssap/me`, { credentials: 'include', headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
@@ -31,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           saveCurrentSessionUsername(data.student.username);
           setStudent(data.student);
         } else {
+          setStoredToken(null);
           saveCurrentSessionUsername(null);
           setStudent(null);
         }
@@ -45,7 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (credentials: LoginCredentials) => {
     try {
-      const resp = await fetch('/api/nssap/login', {
+      const resp = await fetch(`${NSSAP_API_BASE}/api/nssap/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -53,11 +79,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       const data = await resp.json();
       if (resp.ok && data.success && data.student) {
+        if (data.session_token) setStoredToken(String(data.session_token));
         saveCurrentSessionUsername(data.student.username);
         setStudent(data.student);
         return { success: true };
       }
-      return { success: false, error: data.error || 'Unable to sign in.' };
+      return { success: false, error: data.detail || data.error || 'Unable to sign in.' };
     } catch {
       return { success: false, error: 'Unable to reach NSSAP authentication service.' };
     }
@@ -65,7 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = async (input: RegisterStudentInput) => {
     try {
-      const resp = await fetch('/api/nssap/register', {
+      const resp = await fetch(`${NSSAP_API_BASE}/api/nssap/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -73,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       const data = await resp.json();
       if (resp.ok && data.success && data.student) {
+        if (data.session_token) setStoredToken(String(data.session_token));
         saveCurrentSessionUsername(data.student.username);
         setStudent(data.student);
         return { success: true };
@@ -88,13 +116,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     try {
-      await fetch('/api/nssap/logout', {
+      const tok = getStoredToken();
+      const headers: Record<string, string> = {};
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      await fetch(`${NSSAP_API_BASE}/api/nssap/logout`, {
         method: 'POST',
         credentials: 'include',
+        headers,
       });
     } catch {
       // ignore network error on logout
     }
+    setStoredToken(null);
     logoutDemoStudent();
     saveCurrentSessionUsername(null);
     setStudent(null);

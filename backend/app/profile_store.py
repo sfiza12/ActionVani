@@ -251,8 +251,25 @@ class ProfileStore:
                     status_message TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS nssap_portal_accounts (
+                    username TEXT PRIMARY KEY,
+                    student_id TEXT NOT NULL,
+                    full_name TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    mobile TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    academic_year TEXT NOT NULL DEFAULT '2026-27',
+                    registered_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS nssap_portal_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL REFERENCES nssap_portal_accounts(username) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
                 """
             )
+            self._seed_default_nssap_demo_accounts(conn)
             existing_cols = {
                 r["name"]
                 for r in conn.execute("PRAGMA table_info(documents)").fetchall()
@@ -1155,6 +1172,171 @@ class ProfileStore:
                     }
                 )
             return out
+
+    # ------------------------------------------------------------------
+    # Persistent NSSAP Demonstration Portal Auth
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _seed_default_nssap_demo_accounts(conn: sqlite3.Connection) -> None:
+        seeds = (
+            ("rahul.demo", "STU-DEMO-001", "Rahul Kumar (Demo)", "rahul.demo@nssap.example.org", "9876543210", "Demo@1234", "2026-08-01T09:30:00.000Z"),
+            ("ananya.demo", "STU-DEMO-002", "Ananya Sharma (Demo)", "ananya.demo@nssap.example.org", "9123456780", "Demo@1234", "2026-08-02T11:15:00.000Z"),
+        )
+        for uname, sid, fname, email, mob, pwd, reg_at in seeds:
+            row = conn.execute(
+                "SELECT username FROM nssap_portal_accounts WHERE username = ?",
+                (uname,),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    """
+                    INSERT INTO nssap_portal_accounts (
+                        username, student_id, full_name, email, mobile, password_hash, academic_year, registered_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, '2026-27', ?)
+                    """,
+                    (uname, sid, fname, email, mob, _hash_password(pwd), reg_at),
+                )
+
+    @staticmethod
+    def _row_to_nssap_student(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["student_id"],
+            "fullName": row["full_name"],
+            "username": row["username"],
+            "email": row["email"],
+            "mobile": row["mobile"],
+            "academicYear": row["academic_year"],
+            "registeredAt": row["registered_at"],
+        }
+
+    def register_nssap_portal_account(
+        self,
+        *,
+        full_name: str,
+        username: str,
+        email: str,
+        mobile: str,
+        password: str,
+        confirm_password: str | None = None,
+        accepted_terms: bool = True,
+    ) -> dict[str, Any]:
+        errors: dict[str, str] = {}
+        clean_name = " ".join(str(full_name or "").split()).strip()
+        clean_user = str(username or "").strip().lower()
+        clean_email = str(email or "").strip().lower()
+        clean_mobile = str(mobile or "").strip()
+
+        if len(clean_name) < 3:
+            errors["fullName"] = "Enter your full name (minimum 3 characters)."
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{4,24}", clean_user):
+            errors["username"] = "Username must be 4–24 characters using letters, numbers, dots, underscores, or hyphens."
+        if not _EMAIL_RE.match(clean_email):
+            errors["email"] = "Enter a valid email address."
+        if not re.fullmatch(r"[6-9]\d{9}", clean_mobile):
+            errors["mobile"] = "Enter a valid 10-digit mobile number starting with 6–9."
+        if len(password or "") < 8 or not re.search(r"[A-Z]", password) or not re.search(r"[a-z]", password) or not re.search(r"\d", password):
+            errors["password"] = "Password must be at least 8 characters with uppercase, lowercase, and a digit."
+        if confirm_password is not None and password != confirm_password:
+            errors["confirmPassword"] = "Passwords do not match."
+        if not accepted_terms:
+            errors["acceptedTerms"] = "You must accept the demonstration Terms and Conditions."
+
+        if errors:
+            return {"success": False, "errors": errors}
+
+        now = _now_iso()
+        student_id = f"STU-{secrets.token_hex(4).upper()}"
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT username FROM nssap_portal_accounts WHERE username = ?",
+                (clean_user,),
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "success": False,
+                    "errors": {"username": "This username is already registered in demo accounts. Choose another."},
+                }
+            conn.execute(
+                """
+                INSERT INTO nssap_portal_accounts (
+                    username, student_id, full_name, email, mobile, password_hash, academic_year, registered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '2026-27', ?)
+                """,
+                (clean_user, student_id, clean_name, clean_email, clean_mobile, _hash_password(password), now),
+            )
+            row = conn.execute(
+                "SELECT * FROM nssap_portal_accounts WHERE username = ?",
+                (clean_user,),
+            ).fetchone()
+            raw_token = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO nssap_portal_sessions (token_hash, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (_hash_token(raw_token), clean_user, now, self._issue_token_expiry()),
+            )
+        assert row is not None
+        return {
+            "success": True,
+            "student": self._row_to_nssap_student(row),
+            "session_token": raw_token,
+        }
+
+    def login_nssap_portal_account(self, *, username: str, password: str) -> dict[str, Any]:
+        clean_user = str(username or "").strip().lower()
+        if not clean_user or not password:
+            return {"success": False, "error": "Please enter both your username and password."}
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM nssap_portal_accounts WHERE username = ? OR lower(email) = ?",
+                (clean_user, clean_user),
+            ).fetchone()
+            if row is None:
+                return {
+                    "success": False,
+                    "error": 'Demo account not found. Register a new account or use "rahul.demo" (password: Demo@1234).',
+                }
+            if not _verify_password(password, str(row["password_hash"])):
+                return {"success": False, "error": "Incorrect password for this demonstration account."}
+            raw_token = secrets.token_urlsafe(32)
+            now = _now_iso()
+            conn.execute(
+                "INSERT INTO nssap_portal_sessions (token_hash, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (_hash_token(raw_token), str(row["username"]), now, self._issue_token_expiry()),
+            )
+        return {
+            "success": True,
+            "student": self._row_to_nssap_student(row),
+            "session_token": raw_token,
+        }
+
+    def get_nssap_portal_session_student(self, raw_token: str | None) -> dict[str, Any] | None:
+        if not raw_token or not raw_token.strip():
+            return None
+        th = _hash_token(raw_token.strip())
+        now = _now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT a.*
+                FROM nssap_portal_sessions s
+                JOIN nssap_portal_accounts a ON a.username = s.username
+                WHERE s.token_hash = ? AND s.expires_at > ?
+                """,
+                (th, now),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._row_to_nssap_student(row)
+
+    def logout_nssap_portal_session(self, raw_token: str | None) -> None:
+        if not raw_token or not raw_token.strip():
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM nssap_portal_sessions WHERE token_hash = ?",
+                (_hash_token(raw_token.strip()),),
+            )
 
 
 profile_store = ProfileStore()

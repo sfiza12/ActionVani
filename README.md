@@ -103,13 +103,20 @@ npm run dev
 ```
 Runs at `http://localhost:3000`.
 
-### 2. Start the ActionVani Backend
+### 2. Start the ActionVani Backend (Visible Demonstration Mode)
 From `ActionVani\backend`:
 ```powershell
-$env:ACTIONVANI_HEADED="1"
-$env:ACTIONVANI_DEMO_PORTAL_ENABLED="1"
-$env:ACTIONVANI_ALLOW_SYNTHETIC_BANKING="1"
-$env:ACTIONVANI_DEMO_SUBMISSION_ENABLED="1"
+$env:PYTHONPATH = (Resolve-Path ..).Path
+$env:ACTIONVANI_HEADED = "1"
+$env:ACTIONVANI_HEADLESS = "0"
+$env:ACTIONVANI_PLAYWRIGHT_HEADLESS = "0"
+$env:ACTIONVANI_DEMO_MODE = "1"
+$env:ACTIONVANI_DEMO_PORTAL_ENABLED = "1"
+$env:ACTIONVANI_DEMO_PORTAL_URL = "https://nssap-portal.vercel.app"
+$env:ACTIONVANI_DEMO_PORTAL_ALLOWED_HOSTS = "nssap-portal.vercel.app"
+$env:ACTIONVANI_PUBLIC_BACKEND_ORIGIN = "https://mountains-showcase-drinks-cingular.trycloudflare.com"
+$env:ACTIONVANI_CORS_ORIGINS = "https://web-sigma-five-gmxwi9dxx2.vercel.app,https://nssap-portal.vercel.app,http://localhost:3000"
+$env:ACTIONVANI_DEMO_SUBMISSION_ENABLED = "1"
 ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 Verify health: `GET http://127.0.0.1:8000/health` -> `{"status":"ok","message":"ActionVani backend is running."}`.
