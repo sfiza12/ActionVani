@@ -178,10 +178,16 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
           category: _stagedQueue[idx].category,
         ),
     ];
+    final rawBytesMap = <int, Uint8List>{
+      for (var i = 0; i < targetIndices.length; i++)
+        if (_stagedQueue[targetIndices[i]].document.bytes != null)
+          i: _stagedQueue[targetIndices[i]].document.bytes!,
+    };
 
     final results = await _profileService.uploadDocumentsBatch(
       authToken: widget.authToken,
       items: batchItems,
+      rawBytesByIndex: rawBytesMap.isEmpty ? null : rawBytesMap,
       onItemUpdate: (batchIdx, status, {record, error}) {
         if (!mounted) return;
         final queueIdx = targetIndices[batchIdx];

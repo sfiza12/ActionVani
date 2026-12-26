@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../database/session_dao.dart';
 import 'backend_config.dart';
+import 'platform_web_helper.dart';
 import 'sensitive_input.dart';
 import 'websocket/websocket_client.dart';
 import 'websocket/websocket_message.dart';
@@ -434,6 +435,33 @@ class SessionService extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 4),
   }) async {
     final base = (httpBaseUrl ?? BackendConfig.httpBaseUrl).trim();
+    if (kIsWeb) {
+      try {
+        final res = await webFetch(
+          method: 'GET',
+          url: '$base/health',
+          timeout: timeout,
+        );
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          return (
+            ok: true,
+            phase: BackendConnectionPhase.httpReachable,
+            message: 'HTTP connection successful ($base/health).',
+          );
+        }
+        return (
+          ok: false,
+          phase: BackendConnectionPhase.unreachable,
+          message: 'Backend returned HTTP ${res.statusCode}.',
+        );
+      } catch (_) {
+        return (
+          ok: false,
+          phase: BackendConnectionPhase.unreachable,
+          message: 'Backend unreachable at $base.',
+        );
+      }
+    }
     final factory = clientFactory ?? HttpClient.new;
     final client = factory()..connectionTimeout = timeout;
     try {
