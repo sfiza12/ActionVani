@@ -96,9 +96,20 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     }
   }
 
-  void _showMessage(BuildContext context, String message) {
+  void _showMessage(BuildContext context, String message, {String? pdfUri}) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        action: (pdfUri != null && pdfUri.isNotEmpty)
+            ? SnackBarAction(
+                label: 'Open',
+                onPressed: () {
+                  openSavedPdfUri(pdfUri);
+                },
+              )
+            : null,
+      ),
     );
   }
 
@@ -259,12 +270,16 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                                       setState(() => _downloadingId = rid);
                                       try {
                                         final svc = widget.authProfileService ?? AuthProfileService();
-                                        final file = await svc.downloadPortalReceiptPdf(
+                                        final saved = await svc.downloadPortalReceiptToPhone(
                                           authToken: widget.authToken!,
                                           receiptId: rid,
                                         );
                                         if (!context.mounted) return;
-                                        _showMessage(context, 'Downloaded PDF receipt to ${file.path}');
+                                        _showMessage(
+                                          context,
+                                          'Saved PDF to ${saved.displayPath}',
+                                          pdfUri: saved.contentUri,
+                                        );
                                       } catch (e) {
                                         if (!context.mounted) return;
                                         _showMessage(context, 'Download failed: $e');
@@ -345,11 +360,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
               onPressed: () async {
                 final file = await wf.downloadReceipt(record.submissionId);
                 if (!context.mounted) return;
+                if (file == null) {
+                  _showMessage(context, 'Acknowledgement file is not available from backend.');
+                  return;
+                }
+                final bytes = await file.readAsBytes();
+                final saved = await savePdfBytesToPhoneDownloads(
+                  bytes: bytes,
+                  fileName: '${record.submissionId}_acknowledgement.pdf',
+                  tempFile: file,
+                );
+                if (!context.mounted) return;
                 _showMessage(
                   context,
-                  file != null
-                      ? 'Saved acknowledgement to ${file.path}'
-                      : 'Acknowledgement file is not available from backend.',
+                  'Saved acknowledgement to ${saved.displayPath}',
+                  pdfUri: saved.contentUri,
                 );
               },
               icon: const Icon(Icons.download_rounded, size: 18),

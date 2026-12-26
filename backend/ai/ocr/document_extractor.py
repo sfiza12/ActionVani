@@ -1332,6 +1332,55 @@ class DocumentInformationExtractor:
             if m := re.search(r"(?:Kumari\.?|Shri\.?)\s*[:\-]?\s*([A-Z][A-Za-z\s]{2,35}?)(?:\s+IO|\s+DIO|\s+Dlo|\s+D/O|\s+S/O|\s*\(|\n)", full_text, re.IGNORECASE):
                 self._set_if_missing_or_noisy(extracted_fields, "full_name", normalize_name(m.group(1)), overwrite=True)
 
+        # Extract canonical city and state from address, domicile_state, or document text
+        _indian_states = (
+            "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh",
+            "Delhi", "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jammu and Kashmir",
+            "Jharkhand", "Karnataka", "Kerala", "Ladakh", "Madhya Pradesh", "Maharashtra",
+            "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Puducherry",
+            "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura",
+            "Uttar Pradesh", "Uttarakhand", "West Bengal",
+        )
+        addr_val = extracted_fields["address"].value if "address" in extracted_fields else ""
+        dom_val = extracted_fields["domicile_state"].value if "domicile_state" in extracted_fields else ""
+        search_state_src = f"{addr_val} {dom_val}"
+        if "state" not in extracted_fields:
+            matched_st = next(
+                (st for st in _indian_states if re.search(rf"\b{re.escape(st)}\b", search_state_src, re.IGNORECASE)),
+                None,
+            )
+            if not matched_st and doc_type not in (DocumentType.PHOTOGRAPH, DocumentType.SIGNATURE):
+                matched_st = next(
+                    (st for st in _indian_states if re.search(rf"\b{re.escape(st)}\b", full_text, re.IGNORECASE)),
+                    None,
+                )
+            if matched_st:
+                self._set_if_missing_or_noisy(extracted_fields, "state", matched_st)
+        if "city" not in extracted_fields:
+            city_cand: Optional[str] = None
+            if addr_val:
+                # Strip PIN and state, then inspect tail segments
+                cleaned_addr = re.sub(r"(?<!\d)\d{6}(?!\d)", "", addr_val).strip(" ,;-")
+                segs = [re.sub(r"\s+", " ", s).strip(" .,-;") for s in re.split(r"[,;]+", cleaned_addr) if s.strip()]
+                segs = [
+                    s for s in segs
+                    if not any(re.fullmatch(re.escape(st), s, re.IGNORECASE) for st in _indian_states)
+                    and not re.search(r"\b(?:urban|rural|district|dist\.?)\b", s, re.IGNORECASE)
+                ]
+                if segs:
+                    tail = segs[-1]
+                    # If tail has "2ND STAGE BENGALURU" or similar, take trailing alphabetic city word
+                    if re.search(r"\b(?:stage|cross|main|road|nagar|layout|sector|block)\b", tail, re.IGNORECASE):
+                        if cm := re.search(r"\b([A-Za-z]{4,})\s*$", tail):
+                            city_cand = cm.group(1).title()
+                    elif re.fullmatch(r"[A-Za-z\s]{3,30}", tail):
+                        city_cand = tail.title()
+            if not city_cand and doc_type not in (DocumentType.PHOTOGRAPH, DocumentType.SIGNATURE):
+                if cm := re.search(r"\b(Bengaluru|Bangalore|Mysuru|Mangaluru|Hubballi|Mumbai|Pune|Delhi|Chennai|Hyderabad|Kolkata)\b", full_text, re.IGNORECASE):
+                    city_cand = "Bengaluru" if cm.group(1).lower() == "bangalore" else cm.group(1).title()
+            if city_cand:
+                self._set_if_missing_or_noisy(extracted_fields, "city", city_cand)
+
     def _normalize_field(self, field_type: str, candidate: str) -> Optional[str]:
         """Apply targeted semantic validation based on field type."""
         if field_type == "annual_income":

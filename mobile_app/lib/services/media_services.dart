@@ -697,6 +697,66 @@ class VerifiedProfileSummary {
 
 /// Persistent user registration, login, document vault, and verified profile
 /// API client backed by FastAPI `/api/auth/*`, `/api/documents/*`, and `/api/profile`.
+class SavedPdfResult {
+  const SavedPdfResult({
+    required this.tempFile,
+    required this.displayPath,
+    this.contentUri,
+  });
+
+  final File tempFile;
+  final String displayPath;
+  final String? contentUri;
+}
+
+const MethodChannel _documentsPdfChannel = MethodChannel('actionvani/documents');
+
+Future<SavedPdfResult> savePdfBytesToPhoneDownloads({
+  required List<int> bytes,
+  required String fileName,
+  File? tempFile,
+}) async {
+  final fallbackFile = tempFile ??
+      File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+  if (!await fallbackFile.exists()) {
+    await fallbackFile.writeAsBytes(bytes, flush: true);
+  }
+  if (Platform.isAndroid) {
+    try {
+      final res = await _documentsPdfChannel.invokeMapMethod<String, dynamic>(
+        'savePdfToDownloads',
+        <String, dynamic>{
+          'bytes': Uint8List.fromList(bytes),
+          'fileName': fileName,
+        },
+      );
+      if (res != null && (res['displayPath'] ?? '').toString().isNotEmpty) {
+        return SavedPdfResult(
+          tempFile: fallbackFile,
+          displayPath: res['displayPath'].toString(),
+          contentUri: res['uri']?.toString(),
+        );
+      }
+    } catch (_) {
+      // Fallback to temp file path when platform channel is unavailable (e.g. unit tests)
+    }
+  }
+  return SavedPdfResult(tempFile: fallbackFile, displayPath: fallbackFile.path);
+}
+
+Future<bool> openSavedPdfUri(String? uri) async {
+  if (uri == null || uri.isEmpty || !Platform.isAndroid) return false;
+  try {
+    final ok = await _documentsPdfChannel.invokeMethod<bool>(
+      'openPdf',
+      <String, dynamic>{'uri': uri},
+    );
+    return ok == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 class AuthProfileService {
   AuthProfileService({
     String? httpBaseUrl,
@@ -1022,6 +1082,17 @@ class AuthProfileService {
     required String authToken,
     required String receiptId,
   }) async {
+    final res = await downloadPortalReceiptToPhone(
+      authToken: authToken,
+      receiptId: receiptId,
+    );
+    return res.tempFile;
+  }
+
+  Future<SavedPdfResult> downloadPortalReceiptToPhone({
+    required String authToken,
+    required String receiptId,
+  }) async {
     final client = _clientFactory();
     try {
       final uri = Uri.parse(
@@ -1037,11 +1108,16 @@ class AuthProfileService {
         <int>[],
         (acc, chunk) => acc..addAll(chunk),
       );
+      final fileName = '${receiptId}_acknowledgement.pdf';
       final out = File(
-        '${Directory.systemTemp.path}${Platform.pathSeparator}${receiptId}_acknowledgement.pdf',
+        '${Directory.systemTemp.path}${Platform.pathSeparator}$fileName',
       );
       await out.writeAsBytes(bytes, flush: true);
-      return out;
+      return savePdfBytesToPhoneDownloads(
+        bytes: bytes,
+        fileName: fileName,
+        tempFile: out,
+      );
     } finally {
       client.close(force: true);
     }

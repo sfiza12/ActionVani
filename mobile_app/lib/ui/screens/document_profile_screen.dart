@@ -518,6 +518,33 @@ class _DocumentProfileScreenState extends State<DocumentProfileScreen> {
                   'Stored document (${bytes.length} bytes). Extracted ${doc.extractedFields.length} fields.',
                 ),
           actions: [
+            if (lower.endsWith('.pdf'))
+              TextButton.icon(
+                onPressed: () async {
+                  final saved = await savePdfBytesToPhoneDownloads(
+                    bytes: bytes,
+                    fileName: doc.filename,
+                  );
+                  if (!mounted) return;
+                  Navigator.pop(dialogCtx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Saved PDF to ${saved.displayPath}'),
+                      behavior: SnackBarBehavior.floating,
+                      action: (saved.contentUri != null && saved.contentUri!.isNotEmpty)
+                          ? SnackBarAction(
+                              label: 'Open',
+                              onPressed: () {
+                                openSavedPdfUri(saved.contentUri);
+                              },
+                            )
+                          : null,
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Save PDF to Phone'),
+              ),
             TextButton(
               onPressed: () => Navigator.pop(dialogCtx),
               child: const Text('Close'),
