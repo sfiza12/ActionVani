@@ -549,6 +549,74 @@ def build_applicant_knowledge_base(
                 ),
             )
 
+    # Deterministic Current Education & Grading System derivations from verified facts
+    inst_f = _first_fact_val("institutionName", "institution_name", "college_name")
+    if inst_f is not None:
+        inst_low = inst_f.normalized_value.casefold()
+        if _first_fact_val("institutionType", "institution_type") is None:
+            if "government" in inst_low or "govt" in inst_low:
+                facts.append(
+                    KnowledgeFact(
+                        fact_id="derived:institutionType",
+                        canonical_key="institutionType",
+                        original_label="Institution Type",
+                        original_value=inst_f.normalized_value,
+                        normalized_value="Government",
+                        entity_type="text",
+                        semantic_context="current_education",
+                        academic_level="current_education",
+                        source_document_id=inst_f.source_document_id,
+                        source_document_name=inst_f.source_document_name,
+                        source_document_type=inst_f.source_document_type,
+                        source_page=inst_f.source_page,
+                        verified=True,
+                        is_user_confirmed=inst_f.is_user_confirmed,
+                        derivation_type="derived",
+                    )
+                )
+        if _first_fact_val("institutionDistrict", "institution_district") is None:
+            if "bengaluru" in inst_low or "bangalore" in inst_low:
+                facts.append(
+                    KnowledgeFact(
+                        fact_id="derived:institutionDistrict",
+                        canonical_key="institutionDistrict",
+                        original_label="Institution District",
+                        original_value=inst_f.normalized_value,
+                        normalized_value="Bengaluru",
+                        entity_type="text",
+                        semantic_context="current_education",
+                        academic_level="current_education",
+                        source_document_id=inst_f.source_document_id,
+                        source_document_name=inst_f.source_document_name,
+                        source_document_type=inst_f.source_document_type,
+                        source_page=inst_f.source_page,
+                        verified=True,
+                        is_user_confirmed=inst_f.is_user_confirmed,
+                        derivation_type="derived",
+                    )
+                )
+        if _first_fact_val("institutionState", "institution_state") is None:
+            if any(k in inst_low for k in ("bengaluru", "bangalore", "karnataka")):
+                facts.append(
+                    KnowledgeFact(
+                        fact_id="derived:institutionState",
+                        canonical_key="institutionState",
+                        original_label="Institution State",
+                        original_value=inst_f.normalized_value,
+                        normalized_value="Karnataka",
+                        entity_type="text",
+                        semantic_context="current_education",
+                        academic_level="current_education",
+                        source_document_id=inst_f.source_document_id,
+                        source_document_name=inst_f.source_document_name,
+                        source_document_type=inst_f.source_document_type,
+                        source_page=inst_f.source_page,
+                        verified=True,
+                        is_user_confirmed=inst_f.is_user_confirmed,
+                        derivation_type="derived",
+                    )
+                )
+
     return facts, unverified_by_key
 
 
@@ -665,6 +733,16 @@ def _lexical_fact_match(
 
         k_raw = fact.canonical_key[6:] if fact.canonical_key.startswith("extra_") else fact.canonical_key
         k_tokens = _norm_tokens(f"{fact.original_label} {k_raw}")
+        if not k_tokens:
+            continue
+        # Role-qualifier guard: father/mother/guardian/alternate/permanent/total must not cross-match
+        for role_tok in ("father", "mother", "guardian", "alternate", "alt"):
+            if role_tok in f_tokens and role_tok not in k_tokens:
+                k_tokens = set()
+                break
+            if role_tok in k_tokens and role_tok not in f_tokens:
+                k_tokens = set()
+                break
         if not k_tokens:
             continue
         inter = len(f_tokens & k_tokens)

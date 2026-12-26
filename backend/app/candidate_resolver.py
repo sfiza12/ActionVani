@@ -251,6 +251,10 @@ def build_section_candidate_values(
                 return
             if target_key in ("dateOfBirth",):
                 val = _normalize_canonical_date(val)
+            elif target_key in ("studentName", "fatherName", "familyFatherName", "motherName", "familyMotherName"):
+                # Reject corrupted OCR values (digits, brackets, or < 3 letters)
+                if any(c.isdigit() for c in str(val)) or re.search(r"[#\[\]()@/\\=_|]", str(val)) or sum(c.isalpha() for c in str(val)) < 3:
+                    return
             elif target_key == "disabilityPercentage":
                 digits = re.sub(r"\D", "", str(val))
                 if not digits:
@@ -347,10 +351,11 @@ def build_section_candidate_values(
             # Never confuse certificate issue_date with dob, or total income with individual income
             _consider("familyFatherName", "father_name", "family")
             _consider("familyMotherName", "mother_name", "family")
-            _consider("totalAnnualFamilyIncome", "annual_income", "family")
-            _consider("incomeCertificateNumber", "certificate_number", "family")
-            _consider("issuingAuthority", "issuing_authority", "family")
-            _consider("issueDate", "date_of_issue", "family")
+            if "income" in doc_type.lower():
+                _consider("totalAnnualFamilyIncome", "annual_income", "family")
+                _consider("incomeCertificateNumber", "certificate_number", "family")
+                _consider("issuingAuthority", "issuing_authority", "family")
+                _consider("issueDate", "date_of_issue", "family")
         elif context == "personal":
             _consider("studentName", ("full_name", "applicant_name"), "personal")
             _consider("dateOfBirth", ("dob", "date_of_birth"), "personal")
@@ -412,6 +417,8 @@ def build_section_candidate_values(
         for pkey, target_key in safe_profile_map.get(context, {}).items():
             meta = profile_fields.get(pkey)
             if not isinstance(meta, dict):
+                continue
+            if target_key in result.resolved_values:
                 continue
             if meta.get("conflict"):
                 result.conflicts.append(
@@ -590,7 +597,13 @@ def resolve_pending_field_candidates(
                 if not doc_id:
                     continue
                 try:
-                    profile_store.reprocess_document(user_id=user_id, document_id=doc_id)
+                    from ai.ocr.service import extract_document_information
+
+                    profile_store.reprocess_document(
+                        user_id=user_id,
+                        document_id=doc_id,
+                        extractor_fn=lambda p, cat: extract_document_information(p, category_hint=cat),
+                    )
                     reprocessed += 1
                 except Exception:
                     continue
